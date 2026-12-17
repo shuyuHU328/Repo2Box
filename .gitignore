@@ -1,0 +1,24 @@
+# Local development
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configuration and task output
+.env
+.env.*
+!.env.example
+/runs/
+/docs/
+
+# Editors and macOS
+.DS_Store
+*.swp
+*.swo
