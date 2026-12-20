@@ -1,5 +1,8 @@
 """End-to-end checks for operator settings, without a live agent or sandbox."""
 
+import tomllib
+from importlib.resources import files
+
 import pytest
 
 from repo2box import Engine, cli
@@ -21,10 +24,22 @@ def test_builtin_runtime_ignores_working_directory(tmp_path, monkeypatch):
     engine = Engine()
     assert engine.timeout == 600 and engine.max_repairs == 3
     assert engine.agent.image == "ghcr.io/anomalyco/opencode:2.6.5"
-    assert engine.runtime._domain == "localhost:8080"
-    assert engine.runtime._protocol == "http"
     assert "ubuntu:24.04" in engine.exploration_images
     assert not user_dir().exists()
+
+
+def test_local_opensandbox_matches_client_defaults():
+    path = files("repo2box").joinpath("config", "opensandbox.toml")
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
+    server, docker = config["server"], config["docker"]
+    assert server["host"] == docker["host_ip"] == docker["publish_host"] == "127.0.0.1"
+    assert server["port"] == 27861
+    assert "api_key" not in server
+    assert config["runtime"]["type"] == "docker"
+    assert docker["network_mode"] == "bridge"
+    runtime = Engine().runtime
+    assert runtime._domain == f"{server['host']}:{server['port']}"
+    assert runtime._protocol == "http"
 
 
 def test_partial_settings_and_precedence(runtime_file, monkeypatch, tmp_path):

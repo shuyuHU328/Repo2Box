@@ -26,7 +26,7 @@ repo2box upgrade --baseline ./runs/orders --instruction "将 Node.js 从 20 升�
 
 ## 安装
 
-在装有 Git、Python 3.12+ 和 [uv](https://docs.astral.sh/uv/) 的 Linux 主机上运行。
+在同一台 Linux 主机上准备 Git、curl、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Docker Engine 和 Buildx。确保当前用户能访问 Docker，Repo2Box 和 OpenSandbox Server 使用同一个 Docker Engine。
 
 ```bash
 git clone https://github.com/shuyuHU328/Repo2Box.git
@@ -36,9 +36,36 @@ source .venv/bin/activate
 repo2box --help
 ```
 
-构建前，安装 Docker 和 Buildx，按 [OpenSandbox 快速入门](https://open-sandbox.ai/getting-started/) 启动服务。选择 Docker 后端，让 OpenSandbox 和 Repo2Box 使用同一个 Docker Engine，这样沙箱才能找到本地构建的镜像。
+### 启动本地 OpenSandbox Server
 
-Repo2Box 默认连接 `http://localhost:8080`。服务启用鉴权时，设置 `OPEN_SANDBOX_API_KEY`。其他地址可用 `OPEN_SANDBOX_DOMAIN`（主机名和端口）和 `OPEN_SANDBOX_PROTOCOL` 指定。
+**`127.0.0.1:27861` 是 OpenSandbox Server 的管理地址。** Repo2Box 通过它创建和回收沙箱，无需另启 Repo2Box 服务。[随附的服务端配置](src/repo2box/config/opensandbox.toml) 将管理接口和沙箱映射端口都绑定到本机。
+
+已有 OpenSandbox Server 的用户可以跳过下面的部署步骤。用 `OPEN_SANDBOX_DOMAIN` 指定现有地址（例如 `export OPEN_SANDBOX_DOMAIN=127.0.0.1:8080`），启用鉴权时设置 `OPEN_SANDBOX_API_KEY`，使用 HTTPS 时设置 `OPEN_SANDBOX_PROTOCOL=https`。
+
+**终端一**　在仓库根目录运行以下命令。`uvx` 首次运行时会自动安装服务端。保持这个终端运行，按 `Ctrl+C` 可停止服务。
+
+```bash
+mkdir -p ~/.config/repo2box
+key="$HOME/.config/repo2box/opensandbox.key"
+test -s "$key" || (umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' > "$key")
+
+OPENSANDBOX_SERVER_API_KEY="$(cat "$key")" \
+  uvx --python 3.12 opensandbox-server@1.3.1 --config src/repo2box/config/opensandbox.toml
+```
+
+**终端二**　在同一台主机的 Repo2Box 根目录运行。看到 `{"status":"healthy"}` 后，继续在这个终端执行后续命令。
+
+```bash
+source .venv/bin/activate
+export OPEN_SANDBOX_API_KEY="$(cat ~/.config/repo2box/opensandbox.key)"
+curl -fsS http://127.0.0.1:27861/health
+```
+
+两个终端使用同一把沙箱密钥，与模型 API Key 无关。每次新开终端运行 Repo2Box 时，重新执行上面的 `source` 和 `export`。
+
+如果 `27861` 被占用，修改服务端配置中 `[server]` 的 `port` 后重启服务，并同步修改健康检查地址和终端二的 `OPEN_SANDBOX_DOMAIN`。
+
+### 配置模型
 
 首次使用时，配置一个支持工具调用和流式输出的 OpenAI 兼容接口。
 

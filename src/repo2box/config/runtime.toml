@@ -9,8 +9,8 @@ max_repairs = 3        # REPO2BOX_MAX_REPAIRS (0 disables repairs)
 image = "ghcr.io/anomalyco/opencode:2.6.5"  # REPO2BOX_OPENCODE_IMAGE
 
 [opensandbox]
-domain = "localhost:8080"  # OPEN_SANDBOX_DOMAIN
-protocol = "http"         # OPEN_SANDBOX_PROTOCOL
+domain = "127.0.0.1:27861"  # OPEN_SANDBOX_DOMAIN
+protocol = "http"           # OPEN_SANDBOX_PROTOCOL
 
 [exploration]
 # REPO2BOX_EXPLORATION_IMAGES accepts a comma-separated list.
