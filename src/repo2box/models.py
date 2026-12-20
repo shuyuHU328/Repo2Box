@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .sandbox.runtime import ImageRef, ImageSpec
 
@@ -42,10 +42,15 @@ class Settings(Model):
 class VersionCheck(Model):
     name: Text
     run: Text = Field(
-        description="Read the actual application process or connected service version"
+        description=(
+            "Measure the version actually used in each environment. Print the observed "
+            "version and exit zero even on older versions. Do not assert the target here."
+        )
     )
     evidence: Text = Field(description="How this command identifies the runtime used by the app")
-    expected: Text | None = Field(description="Exact stdout in candidate. Null to keep baseline.")
+    expected: Annotated[Text, StringConstraints(strip_whitespace=True)] | None = Field(
+        description="Target version, ignoring surrounding whitespace. Null to keep baseline."
+    )
 
 
 class UpgradeSpec(Model):

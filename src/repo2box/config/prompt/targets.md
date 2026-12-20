@@ -6,8 +6,20 @@ existing scripts. If a dedicated verification script is necessary, put its full
 contents in files under .devcontainer/repo2box/ and invoke it explicitly. Do not
 replace a difficult operation with a simpler check.
 
-When given upgrade_instruction, submit the upgrade specification instead. Use a
-distinct check name for each component. Read versions from the application runtime
-or connected service and describe that link in evidence. Set expected to exact
-stdout for specified upgrades or null to preserve the measured baseline. Include
-at least one concrete target version. Report ambiguity if one cannot be determined.
+When given upgrade_instruction, submit an upgrade specification. Use a distinct
+check name for each component. The engine runs the same command on the original
+and upgraded environments, then compares the two observations.
+
+- Measure the runtime used by the application, the connected service, or the
+  compiler selected by the build system. Explain that link in evidence.
+- Print only the observed version at the requested precision and exit zero on
+  every successful measurement, including older versions. For a major upgrade,
+  an old installation might print 13 and the new one 14. Never hard-code the
+  answer, filter for the target, or fail because the observed version differs.
+- Put the desired version only in expected, without a trailing newline. Use null
+  to preserve a component's measured version. Specify at least one target.
+
+If version_failures is provided, resubmit the full previous_spec with corrected
+run and evidence fields for the failed measurements only. Keep all check names,
+order, expected values, extra_targets and successful checks unchanged. Report
+missing information if the version cannot be measured reliably.

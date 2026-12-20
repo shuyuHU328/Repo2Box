@@ -5,6 +5,7 @@ import shutil
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -38,7 +39,7 @@ from .repository import MissingSource, Snapshot, checkout
 from .sandbox import CandidateError, OpenSandboxRuntime, image_output
 from .sandbox.runtime import Box, ImageRef, ImageSpec, Runtime
 from .settings import load_runtime
-from .verification import compare
+from .verification import compare, validate_probe_revision
 
 
 class Engine:
@@ -545,22 +546,50 @@ class _Task:
     async def upgrade(
         self, base: Baseline, instruction: str, spec: dict | UpgradeSpec | None
     ) -> Result:
-        c = restore(self.snapshot.root, base, self.snapshot.commit)
+        original = restore(self.snapshot.root, base, self.snapshot.commit)
+        request = {
+            "upgrade_instruction": instruction,
+            "files": original.files,
+            "targets": original.targets,
+        }
+        can_correct = spec is None and self.engine.max_repairs > 0
         if spec is None:
+            spec = await self.driver.ask("targets", UpgradeSpec, lambda s: s, request)
+        else:
+            spec = UpgradeSpec.model_validate(spec)
+
+        # A missing baseline measurement cannot be repaired by changing the candidate.
+        while True:
+            c = with_upgrade(original, spec)
+            self.save(c)
+            self.notify("复验原环境")
+            old = await self.run_once(c, "baseline", base.image)
+            if not old.passed or not old.operations:
+                return self.result("原环境未通过复验，无法确定升级影响", recommendation="unknown")
+            steps = (s for s in old.steps if s.phase == "version")
+            failures = {
+                check.name: step
+                for check, step in zip(spec.checks, steps, strict=True)
+                if not old.versions.get(check.name)
+            }
+            if not failures:
+                break
+            if not can_correct:
+                return self.result(
+                    "未能读取原环境版本，请检查版本探测命令：" + "、".join(failures),
+                    recommendation="unknown",
+                )
+            can_correct = False
+            self.notify("原环境版本取证失败，修正探测命令后重新复验")
+            self.store.save("repairs/version-checks.json", {"previous": spec, "failures": failures})
             spec = await self.driver.ask(
                 "targets",
                 UpgradeSpec,
-                lambda s: s,
-                {"upgrade_instruction": instruction, "files": c.files, "targets": c.targets},
+                partial(validate_probe_revision, spec, failed=set(failures)),
+                {**request, "previous_spec": spec, "version_failures": failures},
             )
-        else:
-            spec = UpgradeSpec.model_validate(spec)
-        c = with_upgrade(c, spec)
-        self.save(c)
-        self.notify("复验原环境")
-        old = await self.run_once(c, "baseline", base.image)
-        if not old.passed or not old.operations:
-            return self.result("原环境未通过复验，无法确定升级影响", recommendation="unknown")
+            self.repairs += 1
+
         verdict, comparison = compare(spec, old, old)
         if verdict == "pass":
             self.store.save("reports/unchanged.json", comparison)

@@ -646,6 +646,101 @@ def test_upgrade_already_at_target(repo):
     assert r.recommendation == "pass" and r.reusable and len(rt.boxes) == 1
 
 
+def test_upgrade_normalizes_version_whitespace_on_both_sides(repo):
+    commit(repo, {CONFIG: config("app:22")})
+    base = build(repo, Runtime())
+    spec = {"checks": [{**SPEC["checks"][0], "expected": " 22\r\n"}]}
+
+    async def run(box, cmd, env):
+        if cmd == "version":
+            return CommandResult(exit_code=0, stdout="\t22\n")
+
+    result = asyncio.run(
+        Engine(runtime=Runtime(run), use_agent=False).upgrade(base.output_dir, spec=spec)
+    )
+    assert result.recommendation == "pass" and result.reusable, result.summary
+    version = read(result, "reports/unchanged.json")["versions"]["app"]
+    assert version["before"] == version["actual"] == version["expected"] == "22"
+
+
+@pytest.mark.parametrize("code,stdout", [(0, " \n"), (1, "22\n")])
+def test_explicit_probe_without_baseline_version_stops_before_upgrade(repo, code, stdout):
+    commit(repo, {CONFIG: config()})
+    base = build(repo, Runtime())
+
+    async def run(box, cmd, env):
+        if cmd == "version":
+            return CommandResult(exit_code=code, stdout=stdout)
+
+    async def unexpected(turn):
+        pytest.fail(f"Invalid explicit probe triggered {turn.phase}")
+
+    rt = Runtime(run)
+    result = asyncio.run(
+        Engine(runtime=rt, agent=Agent(unexpected)).upgrade(base.output_dir, spec=SPEC)
+    )
+    assert result.recommendation == "unknown" and not result.reusable, result.summary
+    assert rt.pins == [base.image]
+
+
+def test_generated_probe_is_rechecked_on_baseline_before_upgrade(repo):
+    commit(repo, {CONFIG: config()})
+    base = build(repo, Runtime())
+    app = SPEC["checks"][0]
+    db = {"name": "db", "run": "db-version", "evidence": "connected database", "expected": None}
+    broken = {"checks": [{**app, "run": "fail-if-not-22"}, db]}
+    fixed = {"checks": [app, db]}
+
+    async def submit(t):
+        if t.phase == "upgrade":
+            assert t.context["baseline"]["versions"]["app"] == "20"
+            await change(t, config("app:22"))
+        elif "version_failures" in t.context:
+            assert set(t.context["version_failures"]) == {"app"} and "repository" not in t.context
+            for altered in (
+                {"checks": [{**app, "expected": "20"}, db]},
+                {"checks": [app, {**db, "run": "other-db-version"}]},
+                {**fixed, "extra_targets": [{"run": "new-target"}]},
+            ):
+                with pytest.raises(ValueError):
+                    await t.call("submit_targets", altered)
+            await t.call("submit_targets", fixed)
+        else:
+            await t.call("submit_targets", broken)
+
+    agent = Agent(submit)
+    result = asyncio.run(Engine(runtime=Runtime(), agent=agent).upgrade(base.output_dir, "upgrade"))
+    assert result.recommendation == "pass" and result.reusable, result.summary
+    assert agent.turns == ["targets", "targets", "upgrade"]
+    assert read(result, "targets.json") == read(base, "targets.json")
+    assert read(result, "reports/compare-v2.json")["versions"]["app"]["actual"] == "22"
+
+
+@pytest.mark.parametrize("budget,retries", [(0, 0), (3, 1)])
+def test_unreadable_version_never_triggers_candidate_repairs(repo, monkeypatch, budget, retries):
+    commit(repo, {CONFIG: config()})
+    base = build(repo, Runtime())
+    monkeypatch.setenv("REPO2BOX_MAX_REPAIRS", str(budget))
+
+    async def submit(t):
+        assert t.phase == "targets"
+        if "version_failures" in t.context:
+            assert (
+                t.context["version_failures"]["app"]["error"] == "Version command returned no value"
+            )
+        await t.call("submit_targets", SPEC)
+
+    async def run(box, cmd, env):
+        if cmd == "version":
+            return CommandResult(exit_code=0, stdout="\n")
+
+    rt, agent = Runtime(run), Agent(submit)
+    result = asyncio.run(Engine(runtime=rt, agent=agent).upgrade(base.output_dir, "upgrade"))
+    assert result.recommendation == "unknown" and not result.reusable
+    assert rt.pins == [base.image] * (retries + 1)
+    assert result.repairs == retries
+
+
 def test_configuration_error_during_image_build_is_repairable_without_a_box(repo):
     from repo2box.sandbox import CandidateError
 

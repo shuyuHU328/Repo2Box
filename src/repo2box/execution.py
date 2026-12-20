@@ -95,6 +95,8 @@ async def execute(
             error = output.error
             if output.exit_code is None:
                 error = error or "Command returned no terminal status"
+            if version_name is not None and output.exit_code == 0 and not output.stdout.strip():
+                error = error or "Version command returned no value"
             expected = item.expect_stdout
             if expected is not None:
                 # An explicit final newline is significant. Otherwise accept a

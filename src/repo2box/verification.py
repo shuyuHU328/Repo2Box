@@ -3,6 +3,22 @@
 from .models import Report, UpgradeSpec, Verdict
 
 
+def validate_probe_revision(
+    original: UpgradeSpec, revised: UpgradeSpec, failed: set[str]
+) -> UpgradeSpec:
+    """Only the measurement command and evidence of a failed probe may change."""
+    if revised.extra_targets != original.extra_targets or len(revised.checks) != len(
+        original.checks
+    ):
+        raise ValueError("Keep all original checks and extra_targets")
+    for old, new in zip(original.checks, revised.checks, strict=True):
+        if (old.name, old.expected) != (new.name, new.expected):
+            raise ValueError("Keep check names, order and target versions unchanged")
+        if old.name not in failed and old != new:
+            raise ValueError(f"Cannot modify a successful version check: {old.name}")
+    return revised
+
+
 def compare(spec: UpgradeSpec, baseline: Report, candidate: Report) -> tuple[Verdict, dict]:
     changes = {}
     for check in spec.checks:
