@@ -1,8 +1,6 @@
 """Validate each model turn before applying any proposal."""
 
 import asyncio
-import os
-import re
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
@@ -11,35 +9,15 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from .agent_api import SUBMISSIONS, Agent, AgentTurn, Session, conversation_key
-from .artifacts import Store
-from .discovery import analysis_copy, redact_probe_text
-from .execution import remaining
-from .models import Gap, NeedsInput
-from .runtime import Box, CommandResult, ImageRef
+from ..artifacts import Store
+from ..discovery import analysis_copy, redact_probe_text
+from ..execution import remaining
+from ..models import Gap, NeedsInput
+from ..sandbox.runtime import Box, CommandResult, ImageRef
+from .api import SUBMISSIONS, Agent, AgentTurn, Session, conversation_key
 
 T = TypeVar("T")
 OpenExploration = Callable[[AsyncExitStack, str], Awaitable[tuple[Box, ImageRef]]]
-
-
-def exploration_images() -> list[str]:
-    """Only the operator can extend the set of images available before submission."""
-    raw = os.getenv(
-        "REPO2BOX_EXPLORATION_IMAGES",
-        "ubuntu:24.04,debian:bookworm,python:3.12,node:22,golang:1.23,"
-        "maven:3.9-eclipse-temurin-21,rust:1",
-    )
-    images = list(dict.fromkeys(s.strip() for s in raw.split(",") if s.strip()))
-    if any(
-        not re.fullmatch(
-            r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?::\w[\w.-]{0,127}|@sha256:[0-9a-f]{64})",
-            image,
-            re.ASCII,
-        )
-        for image in images
-    ):
-        raise ValueError("REPO2BOX_EXPLORATION_IMAGES requires tagged images or sha256 digests")
-    return images
 
 
 class Driver:
@@ -51,6 +29,7 @@ class Driver:
         store: Store,
         deadline: float,
         evidence: dict,
+        exploration_images: list[str],
     ):
         self.agent = agent
         self.source = source
@@ -58,6 +37,7 @@ class Driver:
         self.store = store
         self.deadline = deadline
         self.evidence = evidence
+        self.exploration_images = exploration_images
         self.session: Session | None = None
         self._initialized: set[str] = set()
         self.probes = 0
@@ -133,7 +113,7 @@ class Driver:
         accepted: list[T | Gap] = []
         closed = False
         lock = asyncio.Lock()
-        images = exploration_images() if phase == "plan" and open_exploration else []
+        images = self.exploration_images if phase == "plan" and open_exploration else []
         exploration = AsyncExitStack()  # The caller owns any borrowed repair box.
         can_probe = bool(images) or (phase == "repair" and box is not None)
         cleanup_error = None

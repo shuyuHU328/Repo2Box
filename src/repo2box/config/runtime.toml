@@ -1,0 +1,26 @@
+# Copy only the sections you want to change to ~/.config/repo2box/runtime.toml.
+# REPO2BOX_RUNTIME_CONFIG can point to an additional file. Never put keys here.
+
+[engine]
+timeout_seconds = 600  # REPO2BOX_TIMEOUT_SECONDS or --timeout
+max_repairs = 3        # REPO2BOX_MAX_REPAIRS (0 disables repairs)
+
+[opencode]
+image = "ghcr.io/anomalyco/opencode:2.6.5"  # REPO2BOX_OPENCODE_IMAGE
+
+[opensandbox]
+domain = "localhost:8080"  # OPEN_SANDBOX_DOMAIN
+protocol = "http"         # OPEN_SANDBOX_PROTOCOL
+
+[exploration]
+# REPO2BOX_EXPLORATION_IMAGES accepts a comma-separated list.
+# Set images = [] or an empty environment variable to disable exploration.
+images = [
+    "ubuntu:24.04",
+    "debian:bookworm",
+    "python:3.12",
+    "node:22",
+    "golang:1.23",
+    "maven:3.9-eclipse-temurin-21",
+    "rust:1",
+]

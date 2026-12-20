@@ -15,9 +15,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .artifacts import Baseline, Redactor
-from .engine import DEFAULT_TIMEOUT_SECONDS, Engine
-from .log_limits import LogConfigError
+from .engine import Engine
 from .models import Result, TargetProposal
+from .settings import ConfigError
 
 
 class InputError(ValueError):
@@ -70,8 +70,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--timeout",
             type=float,
-            default=DEFAULT_TIMEOUT_SECONDS,
-            help="任务总时限，默认 %(default)s 秒",
+            help="任务总时限（秒），未指定时使用运行配置",
         )
         command.add_argument("--json", action="store_true", help="向标准输出写入 JSON 结果")
         command.add_argument("--no-agent", action="store_true", help="仅执行已有配置，不使用智能体")
@@ -223,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         print(f"已保存到 {path}（权限 600），下次任务生效。尚未请求模型。")
         return 0
-    if not math.isfinite(args.timeout) or args.timeout <= 0:
+    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout 必须是有限正数")
     spec = None
     targets = {}
@@ -257,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             task = engine.upgrade(instruction=args.instruction, spec=spec, **common)
         return _show(asyncio.run(task), args.json, redactor)
-    except LogConfigError:
-        parser.error("无法读取日志配置，请检查 REPO2BOX_LOG_CONFIG 指向的 TOML 文件及各项限额")
+    except ConfigError as exc:
+        parser.error(redactor.mask(str(exc)))
     except KeyboardInterrupt:
         print("任务已中断", file=sys.stderr)
         return 130

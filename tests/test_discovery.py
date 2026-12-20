@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from repo2box.agent.api import AgentTurn
 from repo2box.agent.prompts import prompt
-from repo2box.agent_api import AgentTurn
 from repo2box.discovery import analysis_copy, discover
 
 
@@ -83,6 +83,44 @@ def test_rules_reload_and_match_basename_or_path(tmp_path: Path, monkeypatch):
     target = tmp_path / "analysis"
     analysis_copy(root, target)
     assert (target / "nested/PROJECT.zig").read_text() == "contents"
+
+
+def test_discovery_combines_home_and_explicit_rules(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write(root, "nested/build.zig", "contents")
+    _write(root, "README.md", "contents")
+    _write(root, ".config/repo2box/discovery.toml", "patterns = ['.*']")
+    _write(tmp_path, ".config/repo2box/discovery.toml", "[tree]\nmax_depth = 1\nmax_entries = 1")
+    data = discover(root)
+    assert data["tree"]["max_depth"] == 1
+    assert data["index"] == ["README.md"]
+
+    rules = tmp_path / "custom.toml"
+    rules.write_text("patterns = ['build[.]zig']\n[tree]\nmax_depth = 3")
+    monkeypatch.setenv("REPO2BOX_DISCOVERY_CONFIG", str(rules))
+    data = discover(root)
+    assert data["tree"]["max_depth"] == 3
+    assert len(data["tree"]["entries"]) == 1
+    assert data["index"] == ["nested/build.zig"]
+
+
+def test_legacy_home_patterns_merge_with_explicit_limits(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _write(root, "README.md", "contents")
+    _write(root, "build.zig", "contents")
+    _write(root, "nested/build.zig", "contents")
+    _write(tmp_path, ".config/repo2box/discovery.toml", "patterns = ['build[.]zig']")
+    rules = tmp_path / "custom.toml"
+    rules.write_text("[key_files]\nmax_entries = 1")
+    monkeypatch.setenv("REPO2BOX_DISCOVERY_CONFIG", str(rules))
+    data = discover(root)
+    assert data["index"] == ["build.zig"] and data["truncated"]
+
+    _write(tmp_path, ".config/repo2box/discovery.toml", "patterns = ['(']")
+    with pytest.raises(ValueError, match=r"discovery\.toml: invalid regex in patterns\[0\]"):
+        discover(root)
 
 
 @pytest.mark.parametrize(

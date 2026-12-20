@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .runtime import ImageRef, ImageSpec
+from .sandbox.runtime import ImageRef, ImageSpec
 
 Text = Annotated[str, Field(min_length=1, max_length=16384, pattern=r"\S")]
 Stage = Literal["setup", "startup", "doctor", "verify"]

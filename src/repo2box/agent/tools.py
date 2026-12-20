@@ -9,7 +9,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-from ..agent_api import SUBMISSIONS, AgentTurn
+from .api import SUBMISSIONS, AgentTurn
 from .prompts import tool_descriptions
 
 

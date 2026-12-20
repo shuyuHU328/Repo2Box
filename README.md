@@ -1,18 +1,28 @@
 # Repo2Box
 
-Repo2Box 是一个命令行工具，用 [OpenCode](https://opencode.ai/) 为 Git 仓库生成 [Dev Container](https://containers.dev/) 配置，并在干净的沙箱里验证它。
+Repo2Box 为开发团队和编码智能体（Coding Agent）自动构建和维护项目沙箱。它从 Git 仓库中找出运行项目所需的依赖、配置和启动步骤，让团队成员能在新沙箱里重建已经调通的开发环境。
+
+## 构建沙箱
 
 ```bash
-# 生成环境配置并运行测试
-repo2box build ./my-project --goal "跑通单元测试" --out ./runs/first
-
-# 用同一份配置重跑，不调用模型
-repo2box build ./my-project --baseline ./runs/first --no-agent
+repo2box build ./orders --rev main --goal "启动服务，验证订单读写" --out ./runs/orders
 ```
 
-第一次构建会在两个独立的沙箱里运行同一组测试。这样能发现漏写进配置的依赖和初始化步骤。两次都通过后，Repo2Box 才会把这份配置标记为可复用。
+Repo2Box 优先使用仓库已有的配置，必要时通过 [OpenCode](https://opencode.ai/) 生成或修复 [Dev Container](https://containers.dev/) 配置。在新沙箱中独立重建并验证订单读写后，团队就可以用 `./runs/orders` 作为后续构建的基线。
 
-生成的配置、脚本和日志保存在 `./runs/first`。任务结束后沙箱自动回收，原仓库保持不变。
+## 复用与升级
+
+```bash
+# 在新分支上复用原环境，验证订单读写
+repo2box build ./orders --rev feature/discounts --baseline ./runs/orders
+
+# 固定原来的代码版本，检查升级 Node.js 对订单读写的影响
+repo2box upgrade --baseline ./runs/orders --instruction "将 Node.js 从 20 升到 22"
+```
+
+`build --baseline` 检查两次提交之间的变化，优先沿用原配置，必要时尝试修复并重新验证。`upgrade` 对比新旧环境，核实实际生效的版本，列出升级后才失败的操作，给出通过、暂缓或证据不足的建议。
+
+命令行和 [Python SDK](src/repo2box/engine.py) 都支持这两种操作。每次运行都有独立的输出目录，用来保存配置、脚本和验证记录。任务结束后沙箱自动回收，原仓库保持不变。
 
 ## 安装
 
@@ -30,18 +40,17 @@ repo2box --help
 
 Repo2Box 默认连接 `http://localhost:8080`。服务启用鉴权时，设置 `OPEN_SANDBOX_API_KEY`。其他地址可用 `OPEN_SANDBOX_DOMAIN`（主机名和端口）和 `OPEN_SANDBOX_PROTOCOL` 指定。
 
-## 试跑 cJSON
-
-先指定 OpenCode 镜像，再配置一个支持工具调用和流式输出的 OpenAI 兼容接口。
+首次使用时，配置一个支持工具调用和流式输出的 OpenAI 兼容接口。
 
 ```bash
-export REPO2BOX_OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:2.6.5
 repo2box configure-model
 ```
 
 按提示输入 Base URL、模型 ID 和 API Key。密钥以明文保存在 `~/.config/repo2box/model.json`，文件权限为 `600`。
 
 > OpenCode 会读取源码，命令输出也可能发送给模型服务商。请只运行可信且允许发送给模型的项目。
+
+## 试跑 cJSON
 
 下面从 GitHub 拉取 [cJSON](https://github.com/DaveGamble/cJSON) 并运行测试。`--out` 需要一个尚不存在的目录。
 
@@ -61,7 +70,7 @@ repo2box inspect ./runs/cjson
 100% tests passed, 0 tests failed out of 22
 ```
 
-保留本地镜像和 `runs/cjson` 目录，下次在同一台机器上就能跳过 OpenCode，直接重跑测试。
+结果显示“可复用”后，保留本地镜像和 `runs/cjson` 目录。其他成员在同一台构建主机上可以跳过 OpenCode，直接重建环境并运行原来的测试。重建时仍需能获取源码、依赖和项目要求的外部输入。
 
 ```bash
 repo2box build "$repo" --rev "$rev" --baseline ./runs/cjson --no-agent
@@ -84,6 +93,19 @@ repo2box build ./my-project --no-agent --targets "$targets"
 ```
 
 目前支持 `image` 和 Dockerfile，暂不支持 Compose 和 Features。默认每次构建限时 10 分钟，可用 `--timeout` 指定秒数。
+
+## 自定义配置
+
+[默认配置](src/repo2box/config/) 随包安装。要延长构建时间，只需在 `~/.config/repo2box/runtime.toml` 中写入
+
+```toml
+[engine]
+timeout_seconds = 1200
+```
+
+同一目录下的 `discovery.toml` 和 `log_limits.toml` 也只需写出要改的字段。命令行参数优先于环境变量，环境变量优先于用户配置。
+
+要调整构建策略，把 [plan.md](src/repo2box/config/prompt/plan.md) 复制到 `~/.config/repo2box/prompt/plan.md` 后编辑即可。其他提示词继续使用包内版本。
 
 ## 开发
 

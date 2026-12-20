@@ -10,7 +10,7 @@ from .artifacts import Store
 from .discovery import redact_probe_text
 from .models import Check, NeedsInput, Plan, Report, Step
 from .planning import Candidate
-from .runtime import Box, ImageRef
+from .sandbox.runtime import Box, ImageRef
 
 
 def tracked_hashes(root: Path) -> dict[str, str]:

@@ -14,7 +14,7 @@ from repo2box import Engine
 from repo2box.agent.tools import _tools
 from repo2box.artifacts import Baseline, digest
 from repo2box.planning import CONFIG, GENERATED
-from repo2box.runtime import CommandResult, ImageRef
+from repo2box.sandbox.runtime import CommandResult, ImageRef
 
 
 def config(image="app:20", setup="install"):
@@ -884,7 +884,7 @@ def test_deadline_and_secondary_cleanup_error_are_both_visible(repo):
 def test_image_build_failure_keeps_docker_log_tail_for_repair(repo, monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
-    from repo2box import sandbox
+    from repo2box.sandbox import opensandbox as sandbox
 
     commit(repo, {CONFIG: config()})
     detail = "building header\n" + "A" * 20000 + "\ndid not complete successfully: exit code: 1"
@@ -921,3 +921,26 @@ def test_invalid_log_configuration_does_not_reserve_run_directory(repo, monkeypa
     with pytest.raises(LogConfigError):
         build(repo, Runtime(), output_dir=out)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_user_config_controls_repair_loop_and_exploration(repo, limit):
+    commit(repo, {"README.md": "run tests"})
+    config_dir = Path.home() / ".config" / "repo2box"
+    config_dir.mkdir(parents=True)
+    (config_dir / "runtime.toml").write_text(
+        f"[engine]\nmax_repairs={limit}\n[exploration]\nimages=[]"
+    )
+
+    async def submit(t):
+        if t.phase == "plan":
+            assert not t.can_probe
+            assert t.context["exploration_images"] == []
+            await t.call("submit_plan", {"config": config(setup="fail-a")})
+        else:
+            await change(t, config(setup="fail-b"))
+
+    agent = Agent(submit)
+    result = build(repo, Runtime(), agent)
+    assert result.status == "failed" and result.repairs == limit
+    assert agent.turns == ["plan"] + ["repair"] * limit

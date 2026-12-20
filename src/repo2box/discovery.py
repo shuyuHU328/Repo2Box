@@ -4,11 +4,11 @@ import codecs
 import os
 import re
 import shutil
-import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
+
+from .settings import ConfigError, toml_layers
 
 _PRIVATE = {
     ".git",
@@ -117,46 +117,45 @@ class _Rules:
 
 
 def _rules() -> _Rules:
-    """Read defaults and optional engine-side overrides once per task."""
-    source = files(__package__).joinpath("discovery.toml")
-    config = tomllib.loads(source.read_text(encoding="utf-8"))
-    override = os.getenv("REPO2BOX_DISCOVERY_CONFIG")
-    if override:
-        source = Path(override).expanduser()
-        try:
-            changes = tomllib.loads(source.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ValueError(f"Cannot read discovery rules from {source}: {exc}") from exc
+    """Keep per-file diagnostics when only some discovery settings are overridden."""
+    layers = iter(toml_layers("discovery.toml", "REPO2BOX_DISCOVERY_CONFIG"))
+    source, config = next(layers)
+    rules = _parse_rules(source, config)
+    for source, changes in layers:
         # Also accept the original single top-level patterns array.
         if "patterns" in changes:
             if "key_files" in changes:
-                raise ValueError(f"{source}: move patterns into [key_files]")
+                raise ConfigError(f"{source}: move patterns into [key_files]")
             changes["key_files"] = {"patterns": changes.pop("patterns")}
         for section, values in changes.items():
             if section not in config or not isinstance(values, dict):
-                raise ValueError(f"{source}: invalid discovery section {section}")
+                raise ConfigError(f"{source}: invalid discovery section {section}")
             unknown = values.keys() - config[section].keys()
             if unknown:
-                raise ValueError(f"{source}: unknown discovery setting {section}.{min(unknown)}")
+                raise ConfigError(f"{source}: unknown discovery setting {section}.{min(unknown)}")
             config[section].update(values)
+        rules = _parse_rules(source, config)
+    return rules
 
+
+def _parse_rules(source: str, config: dict) -> _Rules:
     def limit(section: str, name: str) -> int:
         value = config[section][name]
         if type(value) is not int or value <= 0:
-            raise ValueError(f"{source}: {section}.{name} must be a positive integer")
+            raise ConfigError(f"{source}: {section}.{name} must be a positive integer")
         return value
 
     patterns = config["key_files"]["patterns"]
     if not isinstance(patterns, list) or not patterns:
-        raise ValueError(f"{source}: patterns must be a nonempty list of regular expressions")
+        raise ConfigError(f"{source}: patterns must be a nonempty list of regular expressions")
     compiled = []
     for i, pattern in enumerate(patterns):
         if not isinstance(pattern, str) or not pattern.strip():
-            raise ValueError(f"{source}: patterns[{i}] must be a nonempty string")
+            raise ConfigError(f"{source}: patterns[{i}] must be a nonempty string")
         try:
             compiled.append(re.compile(pattern, re.IGNORECASE))
         except re.error as exc:
-            raise ValueError(f"{source}: invalid regex in patterns[{i}]: {exc}") from exc
+            raise ConfigError(f"{source}: invalid regex in patterns[{i}]: {exc}") from exc
     return _Rules(
         limit("tree", "max_depth"),
         limit("tree", "max_entries"),

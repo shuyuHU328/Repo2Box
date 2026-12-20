@@ -1,7 +1,6 @@
 """Public SDK. A single call owns its directory, resources and task deadline."""
 
 import asyncio
-import math
 import shutil
 import time
 from collections.abc import Callable
@@ -9,8 +8,8 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .agent_api import Agent
-from .agent_driver import Driver
+from .agent.api import Agent
+from .agent.driver import Driver
 from .artifacts import Baseline, Store, checked, output_path
 from .discovery import discover, redact_probe_text
 from .execution import execute, remaining, tracked_hashes, validate_inputs
@@ -36,12 +35,10 @@ from .planning import (
     with_upgrade,
 )
 from .repository import MissingSource, Snapshot, checkout
-from .runtime import Box, ImageRef, ImageSpec, Runtime
 from .sandbox import CandidateError, OpenSandboxRuntime, image_output
+from .sandbox.runtime import Box, ImageRef, ImageSpec, Runtime
+from .settings import load_runtime
 from .verification import compare
-
-DEFAULT_TIMEOUT_SECONDS = 600
-MAX_REPAIRS = 3
 
 
 class Engine:
@@ -51,18 +48,21 @@ class Engine:
         runtime: Runtime | None = None,
         agent: Agent | None = None,
         use_agent: bool = True,
-        timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        timeout: float | None = None,
         on_progress: Callable[[str], None] | None = None,
     ):
-        if timeout <= 0 or not math.isfinite(timeout):
-            raise ValueError("Timeout must be positive and finite")
-        self.runtime = runtime or OpenSandboxRuntime()
+        settings = load_runtime(timeout=timeout)
+        self.runtime = runtime or OpenSandboxRuntime(
+            domain=settings.opensandbox.domain, protocol=settings.opensandbox.protocol
+        )
+        self.max_repairs = settings.engine.max_repairs
+        self.exploration_images = settings.exploration.images
         if use_agent and agent is None:
             from .agent import OpenCodeAgent
 
-            agent = OpenCodeAgent()
+            agent = OpenCodeAgent(image=settings.opencode.image)
         self.agent = agent if use_agent else None
-        self.timeout = timeout
+        self.timeout = settings.engine.timeout_seconds
         self.notify = on_progress or (lambda _: None)
 
     async def build(
@@ -136,7 +136,13 @@ class Engine:
                             },
                         )
                     task.driver = Driver(
-                        self.agent, source.root, stack, store, task.deadline, evidence
+                        self.agent,
+                        source.root,
+                        stack,
+                        store,
+                        task.deadline,
+                        evidence,
+                        self.exploration_images,
                     )
                     if instruction is not None:
                         result = await task.upgrade(base, instruction, spec)
@@ -429,7 +435,9 @@ class _Task:
         self, c: Candidate, context: dict, box: Box | None = None, *, upgrade=False
     ) -> Candidate:
         phase = "upgrade" if upgrade else "repair"
-        self.notify("提出升级配置" if upgrade else f"配置修复 {self.repairs + 1}/{MAX_REPAIRS}")
+        self.notify(
+            "提出升级配置" if upgrade else f"配置修复 {self.repairs + 1}/{self.engine.max_repairs}"
+        )
 
         def accept(delta: Delta):
             updated = apply_delta(self.snapshot.root, c, delta)
@@ -473,7 +481,7 @@ class _Task:
     ) -> Result:
         while True:
             self.save(c)
-            can_fix = self.engine.agent is not None and self.repairs < MAX_REPAIRS
+            can_fix = self.engine.agent is not None and self.repairs < self.engine.max_repairs
             try:
                 async with AsyncExitStack() as stack:
                     box, image = await self.open_box(stack, c, pinned, "trial")

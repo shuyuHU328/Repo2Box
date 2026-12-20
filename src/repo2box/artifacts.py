@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from .discovery import redact_probe_text
 from .log_limits import LogLimits, clip, split_budget
 from .models import Check, Plan, Report, Result
-from .runtime import CommandResult
+from .sandbox.runtime import CommandResult
 
 
 def digest(data: bytes) -> str:

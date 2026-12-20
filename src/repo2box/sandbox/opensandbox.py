@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from uuid import uuid4
 
+from ..settings import load_runtime
 from .runtime import CommandResult, ImageRef, ImageSpec
 
 # Runtime instances can be shared between tasks. Capture only build/pull output
@@ -271,9 +272,13 @@ class OpenSandboxRuntime:
     def __init__(
         self, *, domain: str | None = None, api_key: str | None = None, protocol: str | None = None
     ) -> None:
-        self._domain = domain or os.getenv("OPEN_SANDBOX_DOMAIN", "localhost:8080")
-        self._api_key = api_key or os.getenv("OPEN_SANDBOX_API_KEY")
-        self._protocol = protocol or os.getenv("OPEN_SANDBOX_PROTOCOL", "http")
+        if domain is None or protocol is None:
+            defaults = load_runtime().opensandbox
+            domain = defaults.domain if domain is None else domain
+            protocol = defaults.protocol if protocol is None else protocol
+        self._domain = domain
+        self._protocol = protocol
+        self._api_key = api_key if api_key is not None else os.getenv("OPEN_SANDBOX_API_KEY")
 
     async def prepare(
         self, spec: ImageSpec, root: Path, *, pinned: ImageRef | None = None

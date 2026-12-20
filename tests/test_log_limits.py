@@ -3,7 +3,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from repo2box.log_limits import LogLimits, clip, load_limits, split_budget
+from repo2box.log_limits import LogConfigError, LogLimits, clip, load_limits, split_budget
 
 
 def test_defaults_immutable_and_custom_settings_reloaded(tmp_path, monkeypatch):
@@ -18,6 +18,23 @@ def test_defaults_immutable_and_custom_settings_reloaded(tmp_path, monkeypatch):
     assert load_limits() == LogLimits(report_chars=1000, head_percent=50)
     config.write_text("probe_chars = 300")
     assert load_limits() == LogLimits(probe_chars=300)
+
+
+def test_log_limits_merge_default_home_and_explicit_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("REPO2BOX_LOG_CONFIG", raising=False)
+    user = tmp_path / ".config/repo2box/log_limits.toml"
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text("disk_bytes = 1000\nreport_chars = 90")
+    assert load_limits() == LogLimits(disk_bytes=1000, report_chars=90)
+
+    explicit = tmp_path / "limits.toml"
+    explicit.write_text("report_chars = 200\nhead_percent = 50")
+    monkeypatch.setenv("REPO2BOX_LOG_CONFIG", str(explicit))
+    assert load_limits() == LogLimits(disk_bytes=1000, report_chars=200, head_percent=50)
+    user.write_text("disk_bytes = 0")
+    with pytest.raises(LogConfigError, match=r"log_limits\.toml: disk_bytes"):
+        load_limits()
 
 
 @pytest.mark.parametrize(

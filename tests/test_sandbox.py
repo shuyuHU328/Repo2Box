@@ -11,8 +11,9 @@ import pytest
 from opensandbox.models.execd import Execution, ExecutionComplete, ExecutionError, OutputMessage
 from opensandbox.sandbox import Sandbox
 
-from repo2box import sandbox
-from repo2box.runtime import ImageRef, ImageSpec
+from repo2box.sandbox import OpenSandboxRuntime
+from repo2box.sandbox import opensandbox as sandbox
+from repo2box.sandbox.runtime import ImageRef, ImageSpec
 
 IMAGE = ImageRef(name="repo2box:test", id="sha256:" + "a" * 64, platform="linux/amd64")
 INSPECTED = f"{IMAGE.id} {IMAGE.platform}"
@@ -38,6 +39,39 @@ def remote(monkeypatch, docker):
     instance.commands.run_in_session.return_value = OK
     monkeypatch.setattr(Sandbox, "create", AsyncMock(return_value=instance))
     return instance
+
+
+def test_connection_settings_resolve_per_field(tmp_path, remote, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("REPO2BOX_RUNTIME_CONFIG", raising=False)
+    monkeypatch.delenv("OPEN_SANDBOX_DOMAIN", raising=False)
+    monkeypatch.delenv("OPEN_SANDBOX_PROTOCOL", raising=False)
+    monkeypatch.setenv("OPEN_SANDBOX_API_KEY", "env-key")
+    config = tmp_path / ".config" / "repo2box" / "runtime.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[opensandbox]\ndomain = "file.example:8443"\nprotocol = "https"\n')
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    async def connection(**kwargs):
+        async with OpenSandboxRuntime(**kwargs).open(IMAGE, repo, timeout=10):
+            settings = Sandbox.create.await_args.kwargs["connection_config"]
+            return settings.domain, settings.protocol, settings.api_key
+
+    assert asyncio.run(connection()) == ("file.example:8443", "https", "env-key")
+    monkeypatch.setenv("OPEN_SANDBOX_DOMAIN", "env.example:8080")
+    assert asyncio.run(connection()) == ("env.example:8080", "https", "env-key")
+    monkeypatch.setenv("OPEN_SANDBOX_PROTOCOL", "http")
+    assert asyncio.run(connection(domain="sdk.example:8080")) == (
+        "sdk.example:8080",
+        "http",
+        "env-key",
+    )
+    assert asyncio.run(connection(protocol="https", api_key="sdk-key")) == (
+        "env.example:8080",
+        "https",
+        "sdk-key",
+    )
 
 
 def test_cancel_docker_command_does_not_pass_task_secrets(monkeypatch):

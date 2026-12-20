@@ -38,7 +38,8 @@ def engine(monkeypatch):
 
 def test_build_defaults(engine, capsys):
     assert cli.main(["build", "."]) == 0
-    assert engine.timeout == Engine(use_agent=False).timeout == 600
+    assert engine.timeout is None  # Delegate to the runtime configuration.
+    assert Engine(use_agent=False).timeout == 600
     assert engine.use_agent
     assert engine.call == (
         "build",

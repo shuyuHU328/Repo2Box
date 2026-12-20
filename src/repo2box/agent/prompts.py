@@ -1,19 +1,39 @@
-"""Load the model instructions and MCP descriptions from the packaged resources."""
+"""Render the active prompt templates and validate MCP tool descriptions."""
 
 import json
-import tomllib
-from importlib.resources import files
 from string import Template
 
-from ...agent_api import SUBMISSIONS, AgentTurn
+from ..settings import load_toml, read_prompt
+from .api import SUBMISSIONS, AgentTurn
 
 
 def _resource(name: str) -> str:
-    return files(__package__).joinpath(name).read_text(encoding="utf-8").strip()
+    text = read_prompt(name).strip()
+    if not text:
+        raise ValueError(f"Empty prompt/{name}")
+    return text
+
+
+def _render(name: str, **values) -> str:
+    template = Template(_resource(name))
+    try:
+        return template.substitute(values)
+    except KeyError as exc:
+        raise ValueError(f"Unknown placeholder in prompt/{name}: ${exc.args[0]}") from None
+    except ValueError as exc:
+        raise ValueError(f"Invalid template in prompt/{name}: {exc}") from None
 
 
 def tool_descriptions() -> dict[str, str]:
-    return tomllib.loads(_resource("tools.toml"))
+    descriptions = load_toml("prompt/tools.toml")
+    expected = {"submit", "report_needs_input", "create_exploration_sandbox", "run_probe_command"}
+    if unexpected := descriptions.keys() - expected:
+        raise ValueError(f"Unknown tool in prompt/tools.toml: {min(unexpected)}")
+    for key in expected:
+        value = descriptions.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Expected nonempty description for {key} in prompt/tools.toml")
+    return descriptions
 
 
 def _escape(path: str) -> str:
@@ -43,8 +63,11 @@ def _repository(data: dict) -> str:
     keys = ["- " + _escape(path) for path in data["index"]]
     if data["truncated"]:
         keys.append("…")
-    return Template(_resource("repository.md")).substitute(
-        depth=tree["max_depth"], tree="\n".join([root, *render(".")]), keys="\n".join(keys)
+    return _render(
+        "repository.md",
+        depth=tree["max_depth"],
+        tree="\n".join([root, *render(".")]),
+        keys="\n".join(keys),
     )
 
 
@@ -55,7 +78,8 @@ def prompt(turn: AgentTurn) -> str:
     task = _resource(f"{turn.phase}.md")
     if turn.phase == "plan" and turn.can_probe:
         task += "\n\n" + _resource("exploration.md")
-    return Template(_resource("common.md")).substitute(
+    return _render(
+        "common.md",
         submission=submission,
         task=task,
         config="" if turn.phase == "targets" else _resource("devcontainer.md"),

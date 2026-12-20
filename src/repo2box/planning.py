@@ -10,7 +10,7 @@ import rapidjson
 
 from .artifacts import checked, digest
 from .models import Check, Delta, Plan, PlanProposal, Settings, UpgradeSpec
-from .runtime import ImageSpec
+from .sandbox.runtime import ImageSpec
 
 CONFIG = ".devcontainer/devcontainer.json"
 GENERATED = ".devcontainer/repo2box/"

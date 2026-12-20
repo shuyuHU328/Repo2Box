@@ -1,13 +1,11 @@
 """Engine-side limits for persisted output, reports and agent context."""
 
-import os
-import tomllib
-from dataclasses import dataclass, fields
-from importlib.resources import files
-from pathlib import Path
+from dataclasses import dataclass, fields, replace
+
+from .settings import ConfigError, toml_layers
 
 
-class LogConfigError(ValueError):
+class LogConfigError(ConfigError):
     """Invalid or unreadable operator-supplied log limits."""
 
 
@@ -30,17 +28,20 @@ class LogLimits:
 
 def load_limits() -> LogLimits:
     """Apply optional operator overrides once per task, outside the target repository."""
-    source = files(__package__).joinpath("log_limits.toml")
     try:
-        values = tomllib.loads(source.read_text(encoding="utf-8"))
-        if override := os.getenv("REPO2BOX_LOG_CONFIG"):
-            source = Path(override).expanduser()
-            values.update(tomllib.loads(source.read_text(encoding="utf-8")))
-        if unknown := values.keys() - {field.name for field in fields(LogLimits)}:
-            raise ValueError(f"unknown log setting {min(unknown)}")
-        return LogLimits(**values)
-    except (OSError, ValueError) as exc:
-        raise LogConfigError(f"Cannot read log limits from {source}: {exc}") from exc
+        layers = list(toml_layers("log_limits.toml", "REPO2BOX_LOG_CONFIG"))
+    except ConfigError as exc:
+        raise LogConfigError(str(exc)) from exc
+    limits = LogLimits()
+    keys = {field.name for field in fields(LogLimits)}
+    for source, changes in layers:
+        if unknown := changes.keys() - keys:
+            raise LogConfigError(f"{source}: unknown log setting {min(unknown)}")
+        try:
+            limits = replace(limits, **changes)
+        except ValueError as exc:
+            raise LogConfigError(f"{source}: {exc}") from exc
+    return limits
 
 
 def split_budget(lengths: list[int], budget: int) -> list[int]:

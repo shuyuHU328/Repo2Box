@@ -8,9 +8,11 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..settings import user_dir
+
 
 def _path() -> Path:
-    return Path.home() / ".config" / "repo2box" / "model.json"
+    return user_dir() / "model.json"
 
 
 def _compatible_url(value: str) -> str:

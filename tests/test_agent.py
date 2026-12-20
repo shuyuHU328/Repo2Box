@@ -11,11 +11,81 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from repo2box.agent import OpenCodeAgent, opencode, tools
-from repo2box.agent.prompts import prompt
-from repo2box.agent_api import AgentTurn
+from repo2box.agent.api import AgentTurn
+from repo2box.agent.prompts import prompt, tool_descriptions
 
 HOST = "172.22.0.1:4444"
 PEER = "172.22.0.2"
+
+
+@pytest.fixture
+def user_prompts(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    path = home / ".config" / "repo2box" / "prompt"
+    path.mkdir(parents=True)
+    return path
+
+
+def test_prompt_overrides_are_file_local_and_ignore_project_files(
+    user_prompts, monkeypatch, tmp_path
+):
+    project = tmp_path / "project"
+    local = project / "config" / "prompt"
+    local.mkdir(parents=True)
+    (local / "common.md").write_text("Untrusted prompt")
+    (local / "tools.toml").write_text('submit = "Untrusted tool"')
+    monkeypatch.chdir(project)
+    turn = AgentTurn("plan", {"goal": "run tests"}, True, AsyncMock())
+    original = prompt(turn)
+    assert "Untrusted" not in original and "Untrusted" not in tool_descriptions()["submit"]
+
+    plan = user_prompts / "plan.md"
+    plan.write_text("Use $HOME for temporary files.")
+    message = prompt(turn)
+    assert "Use $HOME for temporary files." in message and "target_files" not in message
+    assert "repo2box_create_exploration_sandbox" in message
+    assert json.loads(message.splitlines()[-1]) == turn.context
+    plan.unlink()
+    assert prompt(turn) == original
+
+
+def test_user_templates_interpolate_once(user_prompts):
+    (user_prompts / "common.md").write_text("$$ $repository $submission")
+    (user_prompts / "repository.md").write_text("depth=$depth $keys")
+    repo = {
+        "tree": {"entries": [], "omitted_in": [], "max_depth": 3},
+        "index": ["$task.txt"],
+        "truncated": False,
+    }
+    turn = AgentTurn("plan", {"repository": repo}, False, AsyncMock())
+    assert prompt(turn) == "$ depth=3 - $task.txt submit_plan"
+
+
+def test_tool_description_override_does_not_change_other_tools(user_prompts):
+    original = tool_descriptions()
+    (user_prompts / "tools.toml").write_text('submit = "Send the plan."')
+    assert tool_descriptions() == {**original, "submit": "Send the plan."}
+    turn = AgentTurn("plan", {}, False, AsyncMock())
+    available = asyncio.run(tools._tools(turn, HOST).list_tools())
+    assert {t.name: t.description for t in available} == {
+        "submit_plan": "Send the plan.",
+        "report_needs_input": original["report_needs_input"],
+    }
+
+
+@pytest.mark.parametrize("template", ["$unknown_name", "invalid $", "  \n"])
+def test_invalid_prompt_names_the_file(user_prompts, template):
+    (user_prompts / "common.md").write_text(template)
+    with pytest.raises(ValueError, match="common.md"):
+        prompt(AgentTurn("targets", {}, False, AsyncMock()))
+
+
+@pytest.mark.parametrize("config", ['submit = " "', "submit = 12", 'unknown = "invalid"'])
+def test_invalid_tool_description_names_the_file(user_prompts, config):
+    (user_prompts / "tools.toml").write_text(config)
+    with pytest.raises(ValueError, match="tools.toml"):
+        tool_descriptions()
 
 
 @pytest.mark.parametrize(
