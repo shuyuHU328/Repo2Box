@@ -1,0 +1,8 @@
+# Combined budget for stdout, stderr and error per command, after redaction.
+disk_bytes = 1_048_576
+probe_chars = 8_192
+repair_chars = 16_384
+report_chars = 4_096
+
+# Split the space left after the omission marker between the start and end.
+head_percent = 25

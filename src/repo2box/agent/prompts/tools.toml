@@ -1,0 +1,4 @@
+submit = "Submit the structured payload specified for this phase."
+report_needs_input = "Report a blocked step, missing names and evidence. Never include secret values."
+create_exploration_sandbox = "Create a disposable sandbox for a specific unanswered question. Use an exact entry from exploration_images. Switching images discards all trial state."
+run_probe_command = "Run a command in an existing disposable sandbox. Use a repository-relative working directory."

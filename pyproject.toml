@@ -1,0 +1,42 @@
+[project]
+name = "repo2box"
+version = "0.1.0"
+description = "Build and replay project environments in disposable sandboxes"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "python-rapidjson>=1.20,<2",
+    "httpx>=0.27,<1",
+    "mcp>=1.16,<2",
+    "uvicorn>=0.30,<1",
+    "opensandbox>=1.3.1,<2",
+]
+
+[project.scripts]
+repo2box = "repo2box.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8.3,<10", "ruff>=0.11,<1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repo2box"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/repo2box", "/tests", "/pyproject.toml", "/README.md", "/LICENSE", "/uv.lock"]

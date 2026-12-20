@@ -14,9 +14,22 @@ htmlcov/
 # Local configuration and task output
 .env
 .env.*
+*.env
 !.env.example
+/model.json
+/.config/repo2box/
+.ssh/
+id_ed25519
+id_rsa
+id_ecdsa
+*.pem
+*.key
+/.repo2box/
+/.devbox/
 /runs/
+/test-runs/
 /docs/
+/output/
 
 # Editors and macOS
 .DS_Store

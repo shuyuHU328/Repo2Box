@@ -1,0 +1,23 @@
+[tree]
+# Root has depth zero. Count both directory and file entries, excluding the root.
+max_depth = 2
+max_entries = 150
+
+[key_files]
+# Key files can be found at any depth, independently of the tree limits.
+max_entries = 256
+
+# Case-insensitive Python regexes. Match the entire basename or repository-relative
+# path. The first matching pattern sets priority. Use single quotes for raw regexes.
+patterns = [
+    'readme[^/]*|devcontainer\.json',
+    '\.github/workflows/[^/]+\.ya?ml|\.gitlab-ci\.ya?ml|\.travis\.yml|jenkinsfile',
+    'dockerfile[^/]*|(?:docker-)?compose[^/]*\.ya?ml',
+    'makefile|justfile|taskfile[^/]*|cmakelists\.txt|meson\.build',
+    'package\.json|pyproject\.toml|requirements[^/]*\.txt|setup\.(?:cfg|py)|go\.(?:mod|work)',
+    'cargo\.toml|pom\.xml|[^/]*\.gradle(?:\.kts)?|[^/]*\.(?:csproj|sln)|gemfile|composer\.json',
+    '\.nvmrc|\.[^/]*-version|\.tool-versions|\.env\.(?:example|sample|template)',
+    'contributing[^/]*|[^/]*\.(?:sh|ps1)',
+    '(?:.*/)?scripts/(?:setup|bootstrap|install|build|start|dev|check|test)(?:\.[^/]+)?',
+    '[^/]*\.(?:lock|sum)|[^/]*-lock\.(?:json|yaml)',
+]
