@@ -178,12 +178,14 @@ def _show(result: Result, as_json: bool, redactor: Redactor) -> int:
         data.update(status=result.status, recommendation=result.recommendation)
         print(json.dumps(data, ensure_ascii=False))
     else:
-        print(f"[{result.status}] {redactor.mask(result.summary)}")
+        status = {"completed": "已完成", "needs_input": "需补充信息", "failed": "失败"}
+        print(f"[{status[result.status]}] {redactor.mask(result.summary)}")
         if result.missing:
             print(redactor.mask("待补充  " + "、".join(result.missing)))
         print("可复用  " + ("是" if result.reusable else "否"))
         if result.recommendation:
-            print(f"升级建议  {result.recommendation}")
+            advice = {"pass": "通过", "block": "暂缓升级", "unknown": "证据不足"}
+            print(f"升级建议  {advice[result.recommendation]}")
         print(f"总耗时  {result.elapsed_seconds:.3f} 秒")
         directory = redactor.mask(result.output_dir)
         print(f"任务目录  {directory}")

@@ -30,6 +30,7 @@ class Driver:
         deadline: float,
         evidence: dict,
         exploration_images: list[str],
+        baseline_experience: str | None = None,
     ):
         self.agent = agent
         self.source = source
@@ -38,6 +39,7 @@ class Driver:
         self.deadline = deadline
         self.evidence = evidence
         self.exploration_images = exploration_images
+        self.baseline_experience = baseline_experience
         self.session: Session | None = None
         self._initialized: set[str] = set()
         self.probes = 0
@@ -167,7 +169,7 @@ class Driver:
                         raise ValueError("Create an exploration sandbox first")
                     return await self._probe(box, phase, args)
                 try:
-                    if name == "report_needs_input":
+                    if name == "report_needs_input" and phase != "summary":
                         accepted.append(Gap.model_validate(args))
                     elif name == SUBMISSIONS[phase]:
                         result = validate(schema.model_validate(args))
@@ -185,15 +187,19 @@ class Driver:
         body = {
             "phase": phase,
             "schema": schema.model_json_schema(),
-            "needs_input_schema": Gap.model_json_schema(),
             **self.store.clean(context),
         }
+        if phase != "summary":
+            body["needs_input_schema"] = Gap.model_json_schema()
         if phase == "plan":
             body["exploration_images"] = self.store.clean(images)
         # An existing configuration may send us straight to repair or upgrade.
         key = conversation_key(phase)
-        if key not in self._initialized:
+        if phase != "summary" and key not in self._initialized:
             body["repository"] = self.store.clean(self.evidence)
+            # Never bias discovery of a new user goal with the previous task's answer.
+            if self.baseline_experience and (key == "build" or "upgrade_instruction" in context):
+                body["baseline_experience"] = self.store.mask(self.baseline_experience)
         try:
             with self.store.span(f"agent.{phase}") as event:
                 await self.session.turn(AgentTurn(phase, body, can_probe, submit))

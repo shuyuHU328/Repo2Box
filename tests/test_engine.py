@@ -129,8 +129,9 @@ class Runtime:
 
 
 class Agent:
-    def __init__(self, handler):
+    def __init__(self, handler, *, summarize=False):
         self.handler = handler
+        self.summarize = summarize
         self.turns = []
 
     @asynccontextmanager
@@ -140,6 +141,8 @@ class Agent:
         yield self
 
     async def turn(self, turn):
+        if turn.phase == "summary" and not self.summarize:
+            return  # Simulate a client that doesn't implement optional summaries.
         self.turns.append(turn.phase)
         await self.handler(turn)
 
@@ -240,6 +243,7 @@ def test_unconfigured_repo_and_explicit_agent_gap(repo):
 
     result = build(repo, Runtime(), Agent(submit))
     assert result.status == "needs_input" and result.missing == ["registry"]
+    assert result.recommendation is None
 
 
 def test_agent_receives_tree_and_key_paths_and_can_read_source_on_demand(repo):
@@ -636,6 +640,74 @@ def test_upgrade_uses_observed_version_and_clean_baseline(repo, version, expecte
     assert result.repairs == (3 if expected == "block" else 0)
     if expected == "pass":
         assert build(repo, Runtime(), baseline=result.output_dir).reusable
+
+
+@pytest.mark.parametrize(
+    "failure,advice",
+    [("version", "block"), ("trial", "block"), ("prepare", "block"), ("incomplete", "unknown")],
+)
+def test_upgrade_keeps_verdict_when_repair_needs_input(repo, failure, advice):
+    from repo2box.sandbox import CandidateError
+
+    commit(repo, {CONFIG: config()})
+    base = build(repo, Runtime())
+
+    class UpgradeRuntime(Runtime):
+        async def prepare(self, spec, root, *, pinned=None):
+            if failure == "prepare" and pinned is None:
+                raise CandidateError("missing image")
+            return await super().prepare(spec, root, pinned=pinned)
+
+    async def run(box, cmd, env):
+        if box.number == 1 and cmd == "read":
+            if failure == "trial":
+                return CommandResult(exit_code=1, stderr="incompatible dependency")
+            if failure == "incomplete":
+                return CommandResult(exit_code=None, error="no terminal status")
+
+    async def submit(t):
+        if t.phase == "upgrade":
+            await change(t, config("app:21" if failure == "version" else "app:22"))
+        else:
+            assert t.phase == "repair"
+            await t.call("report_needs_input", {"reason": "manual fix", "missing": ["dependency"]})
+
+    result = asyncio.run(
+        Engine(runtime=UpgradeRuntime(run), agent=Agent(submit)).upgrade(base.output_dir, spec=SPEC)
+    )
+    assert result.status == "needs_input" and result.missing == ["dependency"]
+    assert "manual fix" in result.summary and result.repairs == 0
+    assert ("建议暂缓升级" if advice == "block" else "升级证据不足") in result.summary
+    assert result.recommendation == advice and not result.reusable
+    assert read(result, "result.json") == result.model_dump(mode="json")
+    if failure == "prepare":
+        assert "reports/prepare-v2.json" in result.reports
+    else:
+        assert "reports/compare-v2.json" in result.reports
+        comparison = read(result, "reports/compare-v2.json")
+        if failure == "version":
+            assert comparison["versions"]["app"]["state"] == "version_mismatch"
+            assert "从 20 变为 21，与要求的 22 不符" in result.summary
+        elif failure == "trial":
+            assert comparison["new_failures"] == ["target-1"]
+            assert "target-1" in result.summary
+        else:
+            assert comparison["candidate_targets"]["target-1"] == "not_run"
+
+
+def test_upgrade_reassesses_repaired_candidate(repo):
+    commit(repo, {CONFIG: config()})
+    base = build(repo, Runtime())
+
+    async def submit(t):
+        await change(t, config("app:21" if t.phase == "upgrade" else "app:22"))
+
+    result = asyncio.run(
+        Engine(runtime=Runtime(), agent=Agent(submit)).upgrade(base.output_dir, spec=SPEC)
+    )
+    assert result.recommendation == "pass" and result.reusable and result.repairs == 1
+    assert read(result, "reports/compare-v2.json")["versions"]["app"]["state"] == "version_mismatch"
+    assert read(result, "reports/compare-v3.json")["versions"]["app"]["state"] == "matched"
 
 
 def test_upgrade_already_at_target(repo):

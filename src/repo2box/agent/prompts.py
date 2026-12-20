@@ -75,6 +75,11 @@ def prompt(turn: AgentTurn) -> str:
     submission = SUBMISSIONS[turn.phase]
     context = turn.context.copy()
     repository = context.pop("repository", None)
+    if turn.phase == "summary":
+        context.pop("needs_input_schema", None)
+        return _render(
+            "summary.md", submission=submission, context=json.dumps(context, ensure_ascii=False)
+        )
     task = _resource(f"{turn.phase}.md")
     if turn.phase == "plan" and turn.can_probe:
         task += "\n\n" + _resource("exploration.md")

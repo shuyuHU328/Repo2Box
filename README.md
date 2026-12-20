@@ -24,6 +24,10 @@ repo2box upgrade --baseline ./runs/orders --instruction "将 Node.js 从 20 升�
 
 命令行和 [Python SDK](src/repo2box/engine.py) 都支持这两种操作。每次运行都有独立的输出目录，用来保存配置、脚本和验证记录。任务结束后沙箱自动回收，原仓库保持不变。
 
+运行结束后，终端会显示中文摘要，也可以从 `result.json` 的 `summary` 字段读取。自动化脚本可通过 `--json` 获取任务状态 `status`、可复用标记 `reusable` 和升级建议 `recommendation`。
+
+可复用的环境会在输出目录中留下 `experience.json`，记录关键搭建步骤、版本和验证经验。升级时，Repo2Box 会把所选基线的经验自动提供给 OpenCode。旧基线没有摘要也能正常使用，升级结论始终以本次实测为准。
+
 ## 安装
 
 在同一台 Linux 主机上准备 Git、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Docker Engine 和 Buildx。确保当前用户能访问 Docker，Repo2Box 和 OpenSandbox Server 使用同一个 Docker Engine。
@@ -116,6 +120,8 @@ timeout_seconds = 1200
 ```
 
 同一目录下的 `discovery.toml` 和 `log_limits.toml` 也只需写出要改的字段。命令行参数优先于环境变量，环境变量优先于用户配置。
+
+如果本次任务已使用 OpenCode，Repo2Box 会在总时限内留出最多 30 秒让它补充摘要。将 `[engine]` 下的 `summary_timeout_seconds` 设为 `0`，即可只用本地执行记录生成摘要。
 
 要调整构建策略，把 [plan.md](src/repo2box/config/prompt/plan.md) 复制到 `~/.config/repo2box/prompt/plan.md` 后编辑即可。其他提示词继续使用包内版本。
 

@@ -37,6 +37,8 @@ def _tools(turn: AgentTurn, host: str) -> FastMCP:
         )
 
     mcp.add_tool(submit, name=SUBMISSIONS[turn.phase], description=descriptions["submit"])
+    if turn.phase == "summary":
+        return mcp
     mcp.add_tool(report_needs_input, description=descriptions["report_needs_input"])
     if turn.can_probe and turn.phase == "plan":
         mcp.add_tool(

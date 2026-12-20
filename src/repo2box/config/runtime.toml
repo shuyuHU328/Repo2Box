@@ -4,6 +4,7 @@
 [engine]
 timeout_seconds = 600  # REPO2BOX_TIMEOUT_SECONDS or --timeout
 max_repairs = 3        # REPO2BOX_MAX_REPAIRS (0 disables repairs)
+summary_timeout_seconds = 30  # Within the task deadline. Set to 0 for local summaries only.
 
 [opencode]
 image = "ghcr.io/anomalyco/opencode:2.6.5"  # REPO2BOX_OPENCODE_IMAGE

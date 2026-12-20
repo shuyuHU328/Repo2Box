@@ -71,6 +71,7 @@ class _Section(BaseModel):
 class _Engine(_Section):
     timeout_seconds: float = Field(gt=0)
     max_repairs: int = Field(ge=0)
+    summary_timeout_seconds: float = Field(ge=0)
 
 
 class _OpenCode(_Section):

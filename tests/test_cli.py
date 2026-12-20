@@ -121,6 +121,23 @@ def test_upgrade_exit_status(engine, advice, code):
     assert engine.call[1]["spec"] is None
 
 
+def test_upgrade_needs_input_still_displays_block(engine, capsys):
+    engine.result = Result(
+        status="needs_input",
+        recommendation="block",
+        summary="需调整依赖",
+        missing=["dependency"],
+        output_dir="run",
+    )
+    args = ["upgrade", "--baseline", "old", "--instruction", "升级 Node"]
+    assert cli.main(args) == 3
+    text = capsys.readouterr().out
+    assert "[需补充信息] 需调整依赖" in text and "升级建议  暂缓升级" in text
+    assert "needs_input" not in text and "block" not in text
+    assert cli.main([*args, "--json"]) == 3
+    assert json.loads(capsys.readouterr().out) == engine.result.model_dump(mode="json")
+
+
 @pytest.mark.parametrize("contents", ["[]", "null", "not JSON"])
 def test_upgrade_spec_must_be_object(engine, tmp_path, contents):
     path = tmp_path / "spec.json"

@@ -25,6 +25,7 @@ from .models import (
     Result,
     TargetProposal,
     UpgradeSpec,
+    Verdict,
 )
 from .planning import (
     CONFIG,
@@ -39,6 +40,7 @@ from .repository import MissingSource, Snapshot, checkout
 from .sandbox import CandidateError, OpenSandboxRuntime, image_output
 from .sandbox.runtime import Box, ImageRef, ImageSpec, Runtime
 from .settings import load_runtime
+from .summaries import summarize, upgrade_details
 from .verification import compare, validate_probe_revision
 
 
@@ -64,6 +66,7 @@ class Engine:
             agent = OpenCodeAgent(image=settings.opencode.image)
         self.agent = agent if use_agent else None
         self.timeout = settings.engine.timeout_seconds
+        self.summary_timeout = settings.engine.summary_timeout_seconds
         self.notify = on_progress or (lambda _: None)
 
     async def build(
@@ -144,12 +147,22 @@ class Engine:
                         task.deadline,
                         evidence,
                         self.exploration_images,
+                        baseline_experience=base.experience if base else None,
                     )
                     if instruction is not None:
                         result = await task.upgrade(base, instruction, spec)
                     else:
                         result = await task.build(base, goal, targets)
                     remaining(task.deadline)
+                    if task.assessed:
+                        result = await summarize(
+                            result,
+                            task.driver,
+                            *task.assessed,
+                            task.changes,
+                            baseline=base,
+                            timeout=self.summary_timeout,
+                        )
             except (MissingSource, NeedsInput) as exc:
                 names = exc.paths if isinstance(exc, MissingSource) else exc.missing
                 result = task.result(str(exc), status="needs_input", missing=names)
@@ -199,6 +212,9 @@ class _Task:
         self.preparations = 0
         self.tracked: dict[str, str] = {}
         self.required_versions: dict[str, str | None] = {}
+        self._repair_assessment: tuple[Verdict, dict] | None = None
+        self.assessed: tuple[Candidate, Report, dict] | None = None
+        self.changes: list[str] = []
 
     def notify(self, text: str):
         self.engine.notify(self.store.mask(text))
@@ -206,6 +222,13 @@ class _Task:
     def result(self, summary: str, *, status="completed", **fields) -> Result:
         if "missing" in fields:
             fields["missing"] = self.store.clean(fields["missing"])
+        if self._repair_assessment:
+            verdict, comparison = self._repair_assessment
+            fields.setdefault("recommendation", verdict)
+            if status != "completed":
+                advice = "建议暂缓升级" if verdict == "block" else "升级证据不足"
+                details = upgrade_details(comparison, self.store)
+                summary = "。".join([advice, *details, f"修复未完成。{summary}"])
         return Result(
             status=status,
             summary=self.store.mask(summary),
@@ -228,23 +251,22 @@ class _Task:
         self.store.save("plan.json", c.plan, validated=True)
         self.store.save("targets.json", c.targets, validated=True)
 
-    def finish(self, c: Candidate, report: Report, *, verdict=None) -> Result:
+    def finish(self, c: Candidate, report: Report, *, verdict=None, comparison=None) -> Result:
+        self.assessed = (c, report, comparison or {})
         if self.required_versions and any(
             not expected or report.versions.get(name) != expected
             for name, expected in self.required_versions.items()
         ):
             return self.result("未能复现基线中已核实的组件版本，请检查版本证据", status="failed")
         if not report.passed and verdict is None:
-            failed = next((s for s in report.steps if not s.passed), "")
-            phase = failed.phase if failed else "verify"
-            return self.result(f"构建失败，阶段 {phase}，请检查报告", status="failed")
+            return self.result("构建失败", status="failed")
         usable = report.passed and bool(report.operations) and verdict in (None, "pass")
         if verdict:
             summary = {"pass": "升级验证通过", "block": "建议暂缓升级", "unknown": "升级证据不足"}[
                 verdict
             ]
         elif usable:
-            summary = "独立重建通过，已验证 " + "、".join(report.operations)
+            summary = "独立重建通过，环境可复用"
         else:
             summary = "已完成环境检查，缺少项目运行或构建产物证据，未验证可复用性"
         return self.result(
@@ -470,9 +492,20 @@ class _Task:
         )
         if not upgrade:
             self.repairs += 1
+        self.changes.append(reason)
         for removed in c.files.keys() - new.files.keys():
             checked(self.store.path, removed).unlink(missing_ok=True)
         return new
+
+    def _compare_candidate(
+        self, spec: UpgradeSpec, baseline: Report, candidate: Report
+    ) -> tuple[Verdict, dict]:
+        verdict, comparison = compare(spec, baseline, candidate)
+        self.store.save(f"reports/compare-v{candidate.version}.json", comparison)
+        # Repair may stop for user input. Only a completed assessment may recommend release.
+        if verdict != "pass":
+            self._repair_assessment = (verdict, comparison)
+        return verdict, comparison
 
     async def build_candidate(
         self,
@@ -481,6 +514,7 @@ class _Task:
         baseline_report: Report | None = None,
     ) -> Result:
         while True:
+            self._repair_assessment = None  # A revised candidate needs its own assessment.
             self.save(c)
             can_fix = self.engine.agent is not None and self.repairs < self.engine.max_repairs
             try:
@@ -498,10 +532,15 @@ class _Task:
                         self.tracked,
                     )
                     if not trial.passed and can_fix:
+                        context: dict = {"failure": trial}
+                        if baseline_report is not None:
+                            _, context["comparison"] = self._compare_candidate(
+                                c.plan.upgrade_spec, baseline_report, trial
+                            )
                         has_inputs = any(i.name in self.inputs for i in c.plan.inputs)
                         c = await self.revise(
                             c,
-                            {"failure": trial},
+                            context,
                             None if has_inputs else box,
                         )
                         pinned = None
@@ -522,21 +561,24 @@ class _Task:
                     f"reports/prepare-v{c.plan.version}.json",
                     {**failure, "error": clip(detail, limits.report_chars, limits.head_percent)},
                 )
+                if baseline_report is not None:
+                    self._repair_assessment = ("block", {})
                 if not can_fix:
-                    if baseline_report:
-                        return self.result("升级环境准备失败，建议暂缓升级", recommendation="block")
+                    if baseline_report is not None:
+                        return self.result("升级环境准备失败，建议暂缓升级")
                     raise
                 c = await self.revise(c, {"failure": failure})
                 pinned = None
                 continue
             if baseline_report is not None:
-                verdict, comparison = compare(c.plan.upgrade_spec, baseline_report, last)
-                self.store.save(f"reports/compare-v{c.plan.version}.json", comparison)
+                verdict, comparison = self._compare_candidate(
+                    c.plan.upgrade_spec, baseline_report, last
+                )
                 if can_fix and verdict == "block":
                     c = await self.revise(c, {"failure": last, "comparison": comparison})
                     pinned = None
                     continue
-                return self.finish(c, last, verdict=verdict)
+                return self.finish(c, last, verdict=verdict, comparison=comparison)
             if not last.passed and can_fix:
                 c = await self.revise(c, {"failure": last})
                 pinned = None
@@ -593,7 +635,7 @@ class _Task:
         verdict, comparison = compare(spec, old, old)
         if verdict == "pass":
             self.store.save("reports/unchanged.json", comparison)
-            return self.finish(c, old, verdict="pass")
+            return self.finish(c, old, verdict="pass", comparison=comparison)
         if not self.engine.agent:
             return self.result(
                 "当前环境未满足升级要求，需要候选配置",

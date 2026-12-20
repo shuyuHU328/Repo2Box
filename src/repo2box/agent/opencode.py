@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from ..settings import load_runtime
-from .api import AgentTurn, conversation_key
+from .api import SUBMISSIONS, AgentTurn, conversation_key
 from .model_config import load_model
 from .prompts import prompt
 from .tools import serve_tools
@@ -63,11 +63,12 @@ class _Session:
     async def _session_id(self, phase: str) -> str:
         key = conversation_key(phase)
         if key not in self._sessions:
+            tools = (f"repo2box_{SUBMISSIONS[phase]}",) if phase == "summary" else _TOOLS
             body = {
                 "location": _LOCATION,
                 "permissions": [
                     {"action": "*", "resource": "*", "effect": "deny"},
-                    *[{"action": t, "resource": "*", "effect": "allow"} for t in _TOOLS],
+                    *[{"action": t, "resource": "*", "effect": "allow"} for t in tools],
                 ],
             }
             response = await self.client.post("/api/session", json=body)

@@ -151,6 +151,7 @@ class Result(Model):
     recommendation: Verdict | None = None
     image: ImageRef | None = None
     manifest: dict[str, str] = {}
+    experience_digest: str | None = None
     elapsed_seconds: float = 0
 
 

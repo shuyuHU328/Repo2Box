@@ -167,6 +167,19 @@ class Store(Redactor):
         names = ["plan.json", "targets.json", *plan.file_hashes, *self.reports]
         return {name: digest(checked(self.path, name).read_bytes()) for name in names}
 
+    def save_experience(self, plan: Plan, image_id: str, text: str, source: str) -> str:
+        # Advisory notes have their own digest. Losing them must not invalidate a baseline.
+        record = {
+            "commit": plan.commit,
+            "version": plan.version,
+            "image_id": image_id,
+            "source": source,
+            "experience": text,
+        }
+        data = json.dumps(record, ensure_ascii=False, indent=2).encode() + b"\n"
+        self.write("experience.json", data)
+        return digest(data)
+
 
 class Baseline:
     def __init__(self, location: Path | str):
@@ -211,3 +224,29 @@ class Baseline:
             or set(self.report.targets) != set(self.plan.target_refs)
         ):
             raise ValueError("Baseline report disagrees with the verified result")
+        self.experience = self._experience(root, result.experience_digest)
+
+    def _experience(self, root: Path, expected: str | None) -> str | None:
+        if not expected:
+            return None
+        try:
+            path = checked(root, "experience.json")
+            if not path.is_file() or path.stat().st_size > 16384:
+                return None
+            data = path.read_bytes()
+            if digest(data) != expected:
+                return None
+            record = json.loads(data)
+            text = record["experience"]
+            if (
+                record["commit"] == self.plan.commit
+                and record["version"] == self.plan.version
+                and record["image_id"] == self.image.id
+                and isinstance(text, str)
+                and 0 < len(text) <= 1200
+                and redact_probe_text(text) == text
+            ):
+                return text
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Optional, never a source of verification evidence.
+        return None

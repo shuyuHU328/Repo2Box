@@ -11,12 +11,13 @@ SUBMISSIONS = {
     "plan": "submit_plan",
     "repair": "submit_repair_delta",
     "upgrade": "submit_repair_delta",
+    "summary": "submit_summary",
 }
 
 
 def conversation_key(phase: str) -> str:
-    """Target discovery has its own history. Planning, upgrades and repairs share one."""
-    return "targets" if phase == "targets" else "build"
+    """Keep discovery and reporting separate from the shared planning and repair history."""
+    return phase if phase in {"targets", "summary"} else "build"
 
 
 @dataclass(frozen=True)
