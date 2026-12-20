@@ -39,4 +39,4 @@ extend-select = ["I"]
 packages = ["src/repo2box"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/repo2box", "/tests", "/pyproject.toml", "/README.md", "/LICENSE", "/uv.lock"]
+include = ["/src/repo2box", "/scripts", "/tests", "/pyproject.toml", "/README.md", "/LICENSE", "/uv.lock"]

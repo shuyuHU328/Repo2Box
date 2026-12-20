@@ -26,7 +26,7 @@ repo2box upgrade --baseline ./runs/orders --instruction "将 Node.js 从 20 升�
 
 ## 安装
 
-在同一台 Linux 主机上准备 Git、curl、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Docker Engine 和 Buildx。确保当前用户能访问 Docker，Repo2Box 和 OpenSandbox Server 使用同一个 Docker Engine。
+在同一台 Linux 主机上准备 Git、Python 3.12+、[uv](https://docs.astral.sh/uv/)、Docker Engine 和 Buildx。确保当前用户能访问 Docker，Repo2Box 和 OpenSandbox Server 使用同一个 Docker Engine。
 
 ```bash
 git clone https://github.com/shuyuHU328/Repo2Box.git
@@ -36,34 +36,19 @@ source .venv/bin/activate
 repo2box --help
 ```
 
-### 启动本地 OpenSandbox Server
+### 连接 OpenSandbox Server
 
-**`127.0.0.1:27861` 是 OpenSandbox Server 的管理地址。** Repo2Box 通过它创建和回收沙箱，无需另启 Repo2Box 服务。[随附的服务端配置](src/repo2box/config/opensandbox.toml) 将管理接口和沙箱映射端口都绑定到本机。
+Repo2Box 通过 OpenSandbox Server 创建和回收沙箱。已有服务可以直接使用。首次部署请参照 [OpenSandbox 官方安装指南](https://open-sandbox.ai/getting-started/installation)和[快速入门](https://open-sandbox.ai/getting-started/)自行安装并启动 Docker 后端。
 
-已有 OpenSandbox Server 的用户可以跳过下面的部署步骤。用 `OPEN_SANDBOX_DOMAIN` 指定现有地址（例如 `export OPEN_SANDBOX_DOMAIN=127.0.0.1:8080`），启用鉴权时设置 `OPEN_SANDBOX_API_KEY`，使用 HTTPS 时设置 `OPEN_SANDBOX_PROTOCOL=https`。
+Repo2Box 默认连接 `http://127.0.0.1:27861`。如果沿用官方示例的 `8080` 端口，先执行 `export OPEN_SANDBOX_DOMAIN=127.0.0.1:8080`。使用 HTTPS 时，设置 `OPEN_SANDBOX_PROTOCOL=https`。
 
-**终端一**　在仓库根目录运行以下命令。`uvx` 首次运行时会自动安装服务端。保持这个终端运行，按 `Ctrl+C` 可停止服务。
-
-```bash
-mkdir -p ~/.config/repo2box
-key="$HOME/.config/repo2box/opensandbox.key"
-test -s "$key" || (umask 077 && python3 -c 'import secrets; print(secrets.token_hex(32))' > "$key")
-
-OPENSANDBOX_SERVER_API_KEY="$(cat "$key")" \
-  uvx --python 3.12 opensandbox-server@1.3.1 --config src/repo2box/config/opensandbox.toml
-```
-
-**终端二**　在同一台主机的 Repo2Box 根目录运行。看到 `{"status":"healthy"}` 后，继续在这个终端执行后续命令。
+在仓库根目录检查服务状态。
 
 ```bash
-source .venv/bin/activate
-export OPEN_SANDBOX_API_KEY="$(cat ~/.config/repo2box/opensandbox.key)"
-curl -fsS http://127.0.0.1:27861/health
+python scripts/check_opensandbox.py
 ```
 
-两个终端使用同一把沙箱密钥，与模型 API Key 无关。每次新开终端运行 Repo2Box 时，重新执行上面的 `source` 和 `export`。
-
-如果 `27861` 被占用，修改服务端配置中 `[server]` 的 `port` 后重启服务，并同步修改健康检查地址和终端二的 `OPEN_SANDBOX_DOMAIN`。
+脚本只请求 `/health`，不验证密钥。服务启用鉴权时，构建前请设置 `OPEN_SANDBOX_API_KEY`。
 
 ### 配置模型
 
@@ -138,7 +123,7 @@ timeout_seconds = 1200
 
 ```bash
 uv run pytest -q
-uv run ruff check src tests
+uv run ruff check src tests scripts
 ```
 
 [MIT License](LICENSE)
