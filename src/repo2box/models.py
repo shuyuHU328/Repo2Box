@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from .sandbox.runtime import ImageRef, ImageSpec
 
-Text = Annotated[str, Field(min_length=1, max_length=16384, pattern=r"\S")]
+MAX_TEXT_CHARS = 16384
+Text = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS, pattern=r"\S")]
 Stage = Literal["setup", "startup", "doctor", "verify"]
 Verdict = Literal["block", "unknown", "pass"]
 

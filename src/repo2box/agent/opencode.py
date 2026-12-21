@@ -13,7 +13,7 @@ import httpx
 
 from ..settings import load_runtime
 from .api import SUBMISSIONS, AgentTurn, conversation_key
-from .model_config import load_model
+from .model_config import ModelConfig, load_model
 from .prompts import prompt
 from .tools import serve_tools
 
@@ -160,15 +160,16 @@ async def _ready(client: httpx.AsyncClient) -> None:
 class OpenCodeAgent:
     """Start only when the engine requests model participation."""
 
-    def __init__(self, *, image: str | None = None):
+    def __init__(self, *, image: str | None = None, model: ModelConfig | None = None):
         self.image = load_runtime().opencode.image if image is None else image
+        self.model = model
         if not self.image or self.image.startswith("-"):
             raise ValueError("Invalid OpenCode image")
 
     @asynccontextmanager
     async def open(self, source: Path):
         image = self.image
-        model, key, base_url = load_model()
+        model, key, base_url = load_model(self.model)
         if "," in str(source.resolve()):
             raise ValueError("Invalid analysis mount path")
 

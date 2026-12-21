@@ -8,9 +8,9 @@ from pathlib import Path, PurePosixPath
 
 from .artifacts import Store
 from .discovery import redact_probe_text
-from .models import Check, NeedsInput, Plan, Report, Step
+from .models import MAX_TEXT_CHARS, Check, NeedsInput, Plan, Report, Step
 from .planning import Candidate
-from .sandbox.runtime import Box, ImageRef
+from .sandbox.runtime import Box, CommandResult, ImageRef
 
 
 def tracked_hashes(root: Path) -> dict[str, str]:
@@ -49,8 +49,14 @@ def remaining(deadline: float) -> float:
     return seconds
 
 
-def validate_inputs(plan: Plan, inputs: dict[str, str]):
-    missing = [i for i in plan.inputs if i.required and not inputs.get(i.name)]
+def validate_inputs(plan: Plan, inputs: dict[str, str], *, include_verify: bool = True):
+    missing = [
+        i
+        for i in plan.inputs
+        if i.required
+        and not inputs.get(i.name)
+        and (include_verify or any(stage != "verify" for stage in i.stages))
+    ]
     if missing:
         raise NeedsInput(
             "缺少必要输入 "
@@ -59,6 +65,42 @@ def validate_inputs(plan: Plan, inputs: dict[str, str]):
             ),
             [i.name for i in missing],
         )
+
+
+async def _run_check(
+    box: Box, item: Check, *, cwd: str, env: dict[str, str], deadline: float, version_probe: bool
+) -> CommandResult:
+    """Evaluate the original command output before any log redaction or truncation."""
+    output = await box.run(item.run, cwd=cwd, env=env, timeout=remaining(deadline))
+    error = output.error
+    if output.exit_code is None:
+        error = error or "Command returned no terminal status"
+    if version_probe and output.exit_code == 0:
+        value = output.stdout.strip()
+        if not value:
+            error = error or "Version command returned no value"
+        elif len(value) > MAX_TEXT_CHARS:
+            error = error or "Version command returned an oversized value"
+    expected = item.expect_stdout
+    if expected is not None:
+        # An explicit final newline is significant. Otherwise accept a
+        # single line terminator from tools such as print() and echo.
+        actual = output.stdout if expected.endswith("\n") else output.stdout.removesuffix("\n")
+        if actual != expected:
+            error = error or "Standard output did not match"
+    if item.artifact:
+        dest = PurePosixPath(item.artifact)
+        if dest.is_absolute() or ".." in dest.parts or not dest.parts:
+            raise ValueError("Artifact must be a project-relative file")
+        evidence = await box.run(
+            f"test -s {shlex.quote(str(dest))}",
+            cwd=cwd,
+            env={},
+            timeout=remaining(deadline),
+        )
+        if evidence.exit_code != 0 or evidence.error:
+            error = error or "Expected artifact is missing or empty"
+    return output.model_copy(update={"error": error})
 
 
 async def execute(
@@ -79,7 +121,10 @@ async def execute(
     targets = dict.fromkeys(plan.target_refs, "not_run")
     versions = {}
     number = len(store.reports) + 1
-    validate_inputs(plan, inputs)
+    # A user's workspace must never replay acceptance commands (e.g. creating orders).
+    # Leave those targets explicitly not_run so this report cannot certify a new build.
+    include_verify = mode != "workspace"
+    validate_inputs(plan, inputs, include_verify=include_verify)
 
     async def run(
         phase: str, item: Check, *, label: str | None = None, version_name: str | None = None
@@ -91,35 +136,15 @@ async def execute(
         log_path = f"logs/{number:03}-{mode}-{len(steps) + 1:03}.json"
         with store.span(phase, mode=mode, version=plan.version) as event:
             start = time.monotonic()
-            output = await box.run(item.run, cwd=plan.cwd, env=env, timeout=remaining(deadline))
-            error = output.error
-            if output.exit_code is None:
-                error = error or "Command returned no terminal status"
-            if version_name is not None and output.exit_code == 0 and not output.stdout.strip():
-                error = error or "Version command returned no value"
-            expected = item.expect_stdout
-            if expected is not None:
-                # An explicit final newline is significant. Otherwise accept a
-                # single line terminator from tools such as print() and echo.
-                actual = (
-                    output.stdout if expected.endswith("\n") else output.stdout.removesuffix("\n")
-                )
-                if actual != expected:
-                    error = error or "Standard output did not match"
-            if item.artifact:
-                dest = PurePosixPath(item.artifact)
-                if dest.is_absolute() or ".." in dest.parts or not dest.parts:
-                    raise ValueError("Artifact must be a project-relative file")
-                evidence = await box.run(
-                    f"test -s {shlex.quote(str(dest))}",
-                    cwd=plan.cwd,
-                    env={},
-                    timeout=remaining(deadline),
-                )
-                if evidence.exit_code != 0 or evidence.error:
-                    error = error or "Expected artifact is missing or empty"
-
-            passed = output.exit_code == 0 and not error
+            output = await _run_check(
+                box,
+                item,
+                cwd=plan.cwd,
+                env=env,
+                deadline=deadline,
+                version_probe=version_name is not None,
+            )
+            passed = output.exit_code == 0 and not output.error
             metadata = {
                 "phase": phase,
                 "command": redact_probe_text(store.mask(label or item.run)),
@@ -128,9 +153,7 @@ async def execute(
                 "seconds": round(time.monotonic() - start, 4),
                 "log_path": log_path,
             }
-            safe = store.log_output(
-                log_path, metadata, output.model_copy(update={"error": error}), sensitive=bool(env)
-            )
+            safe = store.log_output(log_path, metadata, output, sensitive=bool(env))
             event.update(
                 status="completed" if passed else "failed",
                 exit_code=output.exit_code,
@@ -190,7 +213,7 @@ async def execute(
                 await run("version", Check(run=check.run), version_name=check.name)
     if ready and (plan.doctor or plan.upgrade_spec):
         ready = await intact()
-    if ready:
+    if ready and include_verify:
         for ref, target in zip(plan.target_refs, candidate.targets, strict=True):
             step = await run("verify", target)
             if step.passed:

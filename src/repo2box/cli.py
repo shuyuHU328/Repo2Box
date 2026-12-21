@@ -37,6 +37,11 @@ def _parser() -> argparse.ArgumentParser:
     build = commands.add_parser("build", help="构建环境或复用基线", allow_abbrev=False)
     build.add_argument("repo", metavar="REPO", help="本地 Git 仓库根目录或 HTTPS 地址")
     build.add_argument("--rev", default="HEAD", help="提交、分支或标签，默认 HEAD")
+    build.add_argument(
+        "--prebuild",
+        action="store_true",
+        help="首次构建时由智能体将可共享的安装步骤移入 Dockerfile",
+    )
     goal = build.add_mutually_exclusive_group()
     goal.add_argument("--goal", help="需要验证的开发目标")
     goal.add_argument("--targets", type=Path, help="固定验收操作的 JSON 数组文件，跳过目标发现")
@@ -251,7 +256,17 @@ def main(argv: list[str] | None = None) -> int:
         print(redactor.mask(message), file=sys.stderr, flush=True)
 
     try:
-        engine = Engine(timeout=args.timeout, use_agent=not args.no_agent, on_progress=progress)
+        prebuild = getattr(args, "prebuild", False)
+        if prebuild and (args.no_agent or args.baseline):
+            parser.error(
+                "--prebuild 用于启用智能体的首次构建，不能与 --no-agent 或 --baseline 同用"
+            )
+        engine = Engine(
+            timeout=args.timeout,
+            use_agent=not args.no_agent,
+            on_progress=progress,
+            prebuild=prebuild,
+        )
         common = {"baseline": args.baseline, "output_dir": args.out, "inputs": inputs}
         if args.command == "build":
             task = engine.build(repo=args.repo, rev=args.rev, goal=args.goal, **targets, **common)

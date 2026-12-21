@@ -4,6 +4,7 @@ import asyncio
 import io
 import signal
 import tarfile
+from datetime import timedelta
 from pathlib import PurePosixPath
 from unittest.mock import AsyncMock, Mock
 
@@ -248,6 +249,33 @@ def test_sandbox_lifetime_does_not_extend_task_deadline(tmp_path, remote, remain
 
     asyncio.run(run())
     remote.destroy.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["cancelled", "renew", None])
+def test_workspace_handoff_requires_a_clean_exit(tmp_path, remote, failure):
+    lifetime = timedelta(hours=1)
+    remote.id = "workspace-1"
+
+    async def run():
+        async with OpenSandboxRuntime().open(IMAGE, tmp_path, timeout=10, keep_for=lifetime) as box:
+            if failure == "cancelled":
+                raise asyncio.CancelledError
+            if failure == "renew":
+                remote.renew.side_effect = TimeoutError
+            return box.id
+
+    if failure:
+        with pytest.raises(asyncio.CancelledError if failure == "cancelled" else TimeoutError):
+            asyncio.run(run())
+        remote.destroy.assert_awaited_once()
+    else:
+        assert asyncio.run(run()) == remote.id
+        remote.destroy.assert_not_awaited()
+        remote.close.assert_awaited_once()
+    if failure == "cancelled":
+        remote.renew.assert_not_awaited()
+    else:
+        remote.renew.assert_awaited_once_with(lifetime)
 
 
 def test_probe_session_separated_from_inputs(tmp_path, remote):

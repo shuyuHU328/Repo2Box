@@ -16,6 +16,7 @@ from .discovery import redact_probe_text
 from .log_limits import LogLimits, clip, split_budget
 from .models import Check, Plan, Report, Result
 from .sandbox.runtime import CommandResult
+from .verification import validate_saved_versions
 
 
 def digest(data: bytes) -> str:
@@ -53,8 +54,10 @@ def output_path(repo, output_dir, baseline) -> Path:
 
 
 class Redactor:
-    def __init__(self, inputs: dict[str, str]):
-        self._values = sorted({v for v in inputs.values() if v}, key=len, reverse=True)
+    def __init__(self, inputs: dict[str, str], *, protected: tuple[str, ...] = ()):
+        self._values = sorted(
+            {v for v in (*inputs.values(), *protected) if v}, key=len, reverse=True
+        )
 
     def mask(self, text: str) -> str:
         for value in self._values:
@@ -74,8 +77,15 @@ class Redactor:
 
 
 class Store(Redactor):
-    def __init__(self, path: Path, inputs: dict[str, str], limits: LogLimits):
-        super().__init__(inputs)
+    def __init__(
+        self,
+        path: Path,
+        inputs: dict[str, str],
+        limits: LogLimits,
+        *,
+        protected: tuple[str, ...] = (),
+    ):
+        super().__init__(inputs, protected=protected)
         self.path = path
         self.reports: list[str] = []
         self.limits = limits
@@ -224,6 +234,7 @@ class Baseline:
             or set(self.report.targets) != set(self.plan.target_refs)
         ):
             raise ValueError("Baseline report disagrees with the verified result")
+        validate_saved_versions(self.plan.upgrade_spec, self.report)
         self.experience = self._experience(root, result.experience_digest)
 
     def _experience(self, root: Path, expected: str | None) -> str | None:

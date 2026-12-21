@@ -16,6 +16,14 @@ CONFIG = ".devcontainer/devcontainer.json"
 GENERATED = ".devcontainer/repo2box/"
 
 
+class MissingBuildPath(ValueError):
+    """A valid configuration refers to a path absent from the current snapshot."""
+
+    def __init__(self, field: str, path: str):
+        super().__init__(f"Missing {field}: {path}")
+        self.path = path
+
+
 def read_config(text: str) -> dict:
     obj = rapidjson.loads(
         text, parse_mode=rapidjson.PM_COMMENTS | rapidjson.PM_TRAILING_COMMAS, allow_nan=False
@@ -163,20 +171,20 @@ def compile_plan(
     image, cwd, settings = _parse(config)
     sub = PurePosixPath(cwd).relative_to("/workspace").as_posix()
     if sub != "." and not checked(root, sub).is_dir():
-        raise ValueError("Missing workspaceFolder in checkout")
+        raise MissingBuildPath("workspaceFolder", sub)
     if (
         image.context
         and image.context != "."
         and not checked(root, image.context).is_dir()
         and not any(name.startswith(image.context + "/") for name in files)
     ):
-        raise ValueError("Missing Docker build context")
+        raise MissingBuildPath("Docker build context", image.context)
     if (
         image.dockerfile
         and image.dockerfile not in files
         and not checked(root, image.dockerfile).is_file()
     ):
-        raise ValueError("Missing Dockerfile")
+        raise MissingBuildPath("Dockerfile", image.dockerfile)
     targets = list(settings.verify if targets is None else targets)
     allowed = set()
     original = checked(root, CONFIG)

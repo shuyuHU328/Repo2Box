@@ -10,6 +10,7 @@ import httpx
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
+from repo2box import ModelConfig
 from repo2box.agent import OpenCodeAgent, opencode, tools
 from repo2box.agent.api import AgentTurn
 from repo2box.agent.prompts import prompt, tool_descriptions
@@ -95,6 +96,7 @@ def test_invalid_tool_description_names_the_file(user_prompts, config):
         ("targets", True, "submit_targets", "upgrade_instruction"),
         ("plan", False, "submit_plan", "target_files"),
         ("plan", True, "submit_plan", "target_files"),
+        ("prebuild", False, "submit_prebuild", "install_root"),
         ("repair", False, "submit_repair_delta", "clean rebuild"),
         ("repair", True, "submit_repair_delta", "clean rebuild"),
         ("upgrade", False, "submit_repair_delta", "upgrade_spec"),
@@ -316,11 +318,20 @@ def test_v2_separates_discovery_and_summary_and_waits_for_completion(monkeypatch
     ]
 
 
-def test_analysis_container_boundary_and_cancel_cleanup(monkeypatch, tmp_path):
+@pytest.mark.parametrize("override", [True, False])
+def test_analysis_container_boundary_and_cancel_cleanup(monkeypatch, tmp_path, override):
     monkeypatch.delenv("REPO2BOX_MODEL_BASE_URL", raising=False)
     monkeypatch.setenv("REPO2BOX_OPENCODE_IMAGE", "opencode:v2")
     monkeypatch.setenv("REPO2BOX_MODEL", "provider/model")
-    monkeypatch.setenv("REPO2BOX_MODEL_KEY", "scoped-model-key")
+    monkeypatch.setenv("REPO2BOX_MODEL_KEY", "operator-model-key")
+    model = (
+        ModelConfig(
+            model="custom/code", base_url="https://model.example/v1", api_key="scoped-model-key"
+        )
+        if override
+        else None
+    )
+    selected_key = model.api_key if model else "operator-model-key"
     monkeypatch.setenv("UNRELATED", "sensitive")
     commands = []
 
@@ -329,14 +340,21 @@ def test_analysis_container_boundary_and_cancel_cleanup(monkeypatch, tmp_path):
         commands.append(args)
         response = b""
         if args[0] == "run":
-            assert env["REPO2BOX_MODEL_KEY"] == "scoped-model-key"
-            assert "scoped-model-key" not in str(args) and env["OPENCODE_PASSWORD"] not in str(args)
+            assert env["REPO2BOX_MODEL_KEY"] == selected_key
+            assert selected_key not in str(args) and env["OPENCODE_PASSWORD"] not in str(args)
             assert "--cap-drop=ALL" in args and "127.0.0.1::4096" in args
             assert f"type=bind,src={tmp_path.resolve()},dst=/workspace,readonly" in args
             mount = next(arg for arg in args if arg.endswith(",dst=/etc/opencode,readonly"))
             path = Path(mount.split(",")[1].removeprefix("src=")) / "opencode.json"
-            assert "scoped-model-key" not in path.read_text()
-            policies = json.loads(path.read_text())["policies"]
+            assert selected_key not in path.read_text()
+            config = json.loads(path.read_text())
+            policies = config["policies"]
+            if model:
+                provider = config["providers"]["repo2box"]
+                assert provider["settings"]["baseURL"] == model.base_url
+                assert provider["models"]["agent"]["modelID"] == model.model
+            else:
+                assert config["model"] == "provider/model"
             assert {"action": "plugin.use", "resource": "*", "effect": "deny"} in policies
         else:
             assert "REPO2BOX_MODEL_KEY" not in env and "OPENCODE_PASSWORD" not in env
@@ -350,7 +368,7 @@ def test_analysis_container_boundary_and_cancel_cleanup(monkeypatch, tmp_path):
         return AsyncMock(returncode=0, communicate=AsyncMock(return_value=(response, b"")))
 
     async def exercise():
-        async with OpenCodeAgent().open(tmp_path) as session:
+        async with OpenCodeAgent(model=model).open(tmp_path) as session:
             assert session.peer == PEER
             assert session.client.base_url.host == "127.0.0.1"
             assert session.client.base_url.port == 51234

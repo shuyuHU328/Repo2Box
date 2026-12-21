@@ -106,3 +106,22 @@ def test_reject_shared_and_symlinked_config():
     path.symlink_to(target)
     with pytest.raises(ValueError):
         load_model()
+
+
+def test_sdk_model_overrides_are_atomic_and_never_persisted(tmp_path, monkeypatch):
+    from repo2box import Engine, ModelConfig
+
+    monkeypatch.setenv("REPO2BOX_MODEL", "global/default")
+    monkeypatch.setenv("REPO2BOX_MODEL_KEY", "operator-key")
+    one = ModelConfig(model=MODEL, api_key=KEY, base_url=URL + "/")
+    two = ModelConfig(model="team/alternate", api_key="other-model-key")
+    first = Engine(model=one, timeout=12)
+    second = Engine(model=two, timeout=24)
+    assert load_model(first.agent.model) == (MODEL, KEY, URL)
+    assert load_model(second.agent.model) == ("team/alternate", "other-model-key", None)
+    assert (first.timeout, second.timeout) == (12, 24)
+    assert KEY not in repr(one)
+    assert load_model() == ("global/default", "operator-key", None)
+    assert not (tmp_path / ".config").exists()
+    with pytest.raises(ValueError):
+        ModelConfig(model=MODEL, api_key="", base_url=URL)

@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from .agent.api import Agent
 from .agent.driver import Driver
+from .agent.model_config import ModelConfig
 from .artifacts import Baseline, Store, checked, output_path
 from .discovery import discover, redact_probe_text
 from .execution import execute, remaining, tracked_hashes, validate_inputs
@@ -36,12 +37,13 @@ from .planning import (
     from_proposal,
     with_upgrade,
 )
-from .repository import MissingSource, Snapshot, checkout
+from .prebuild import INSTALL_ROOT, PrebuildProposal, eligible, promote
+from .repository import GitCredentials, MissingSource, Snapshot, checkout
 from .sandbox import CandidateError, OpenSandboxRuntime, image_output
 from .sandbox.runtime import Box, ImageRef, ImageSpec, Runtime
 from .settings import load_runtime
 from .summaries import summarize, upgrade_details
-from .verification import compare, validate_probe_revision
+from .verification import compare, inherit_checks, validate_probe_revision
 
 
 class Engine:
@@ -51,6 +53,8 @@ class Engine:
         runtime: Runtime | None = None,
         agent: Agent | None = None,
         use_agent: bool = True,
+        model: ModelConfig | None = None,
+        prebuild: bool = False,
         timeout: float | None = None,
         on_progress: Callable[[str], None] | None = None,
     ):
@@ -59,11 +63,15 @@ class Engine:
             domain=settings.opensandbox.domain, protocol=settings.opensandbox.protocol
         )
         self.max_repairs = settings.engine.max_repairs
+        self.prebuild = prebuild and use_agent
         self.exploration_images = settings.exploration.images
+        if agent is not None and model is not None:
+            raise ValueError("Pass either an OpenCode model or a custom agent")
+        self._model = model if use_agent else None
         if use_agent and agent is None:
             from .agent import OpenCodeAgent
 
-            agent = OpenCodeAgent(image=settings.opencode.image)
+            agent = OpenCodeAgent(image=settings.opencode.image, model=self._model)
         self.agent = agent if use_agent else None
         self.timeout = settings.engine.timeout_seconds
         self.summary_timeout = settings.engine.summary_timeout_seconds
@@ -79,6 +87,7 @@ class Engine:
         baseline: str | Path | None = None,
         output_dir: str | Path | None = None,
         inputs: dict[str, str] | None = None,
+        git_credentials: GitCredentials | None = None,
     ) -> Result:
         if goal is not None and not goal.strip():
             raise ValueError("Provide a nonempty goal")
@@ -86,7 +95,16 @@ class Engine:
             if goal is not None:
                 raise ValueError("Provide a goal or explicit targets, not both")
             targets = TargetProposal(targets=targets).targets
-        return await self._run(repo, rev, goal, baseline, output_dir, inputs, None, None, targets)
+        return await self._run(
+            repo=repo,
+            rev=rev,
+            goal=goal,
+            targets=targets,
+            baseline=baseline,
+            output_dir=output_dir,
+            inputs=inputs,
+            git_credentials=git_credentials,
+        )
 
     async def upgrade(
         self,
@@ -96,13 +114,32 @@ class Engine:
         spec: dict | UpgradeSpec | None = None,
         output_dir: str | Path | None = None,
         inputs: dict[str, str] | None = None,
+        git_credentials: GitCredentials | None = None,
     ) -> Result:
         if not instruction.strip() and not spec:
             raise ValueError("Provide an upgrade instruction or version checks")
-        return await self._run(None, None, None, baseline, output_dir, inputs, instruction, spec)
+        return await self._run(
+            baseline=baseline,
+            instruction=instruction,
+            spec=spec,
+            output_dir=output_dir,
+            inputs=inputs,
+            git_credentials=git_credentials,
+        )
 
     async def _run(
-        self, repo, rev, goal, baseline, output_dir, inputs, instruction, spec, targets=None
+        self,
+        *,
+        baseline,
+        output_dir,
+        inputs,
+        git_credentials: GitCredentials | None,
+        repo=None,
+        rev=None,
+        goal=None,
+        targets=None,
+        instruction=None,
+        spec=None,
     ) -> Result:
         start = time.monotonic()
         base = Baseline(baseline) if baseline else None
@@ -112,7 +149,11 @@ class Engine:
             repo, rev = base.plan.repo, base.plan.commit
         values = dict(inputs or {})
         limits = load_limits()
-        store = Store(output_path(repo, output_dir, baseline), values, limits)
+        # Protect service credentials in reports, but never inject them as project inputs.
+        protected = (self._model.api_key,) if self._model else ()
+        if git_credentials:
+            protected += (git_credentials.token, git_credentials.basic_auth())
+        store = Store(output_path(repo, output_dir, baseline), values, limits, protected=protected)
         task = _Task(self, store, values, start + self.timeout)
         with store.span("task", mode="upgrade" if instruction is not None else "build") as event:
             task.notify(f"任务目录  {store.path}")
@@ -122,7 +163,12 @@ class Engine:
                     task.notify("固定提交并采集仓库信息")
                     with store.span("discovery"):
                         source = await stack.enter_async_context(
-                            checkout(repo, rev, baseline_commit=base.plan.commit if base else None)
+                            checkout(
+                                repo,
+                                rev,
+                                baseline_commit=base.plan.commit if base else None,
+                                git_credentials=git_credentials,
+                            )
                         )
                         if base and source.repo != base.plan.repo:
                             raise ValueError("基线属于其他仓库")
@@ -373,6 +419,9 @@ class _Task:
                 },
                 open_exploration=self.open_exploration,
             )
+        if self.engine.prebuild and not base and eligible(root, candidate):
+            self.notify("提取可共享的安装步骤，保留实例初始化")
+            candidate = await self.prebuild(candidate)
         if base:
             self.store.save(
                 "reports/reuse.json",
@@ -386,6 +435,43 @@ class _Task:
                 },
             )
         return await self.build_candidate(candidate, pinned)
+
+    async def prebuild(self, candidate: Candidate) -> Candidate:
+        plan = candidate.plan
+        root = self.snapshot.root
+
+        def accept(proposal: PrebuildProposal):
+            return promote(root, candidate, proposal), proposal.reason
+
+        try:
+            updated, reason = await self.driver.ask(
+                "prebuild",
+                PrebuildProposal,
+                accept,
+                {
+                    "setup": plan.setup,
+                    "workspace": plan.cwd,
+                    "base": plan.image,
+                    "build_context": plan.image.context or ".",
+                    "install_root": INSTALL_ROOT,
+                    "files": candidate.files,
+                    "targets": candidate.targets,
+                },
+            )
+        except NeedsInput:
+            # An optional optimization cannot turn a runnable configuration into a gap.
+            updated, reason = candidate, "缺少预构建依据，保留原始初始化命令"
+        self.store.save(
+            "reports/prebuild.json",
+            {
+                "promoted": updated is not candidate,
+                "reason": reason,
+                "setup_on_create": bool(updated.plan.setup),
+            },
+        )
+        if updated is not candidate:
+            self.changes.append(reason)
+        return updated
 
     async def run_once(self, candidate: Candidate, mode: str, pinned: ImageRef | None) -> Report:
         async with AsyncExitStack() as stack:
@@ -594,11 +680,28 @@ class _Task:
             "files": original.files,
             "targets": original.targets,
         }
+        previous = original.plan.upgrade_spec
+        if previous:
+            request["baseline_checks"] = previous.checks
+            request["baseline_versions"] = base.report.versions
         can_correct = spec is None and self.engine.max_repairs > 0
         if spec is None:
             spec = await self.driver.ask("targets", UpgradeSpec, lambda s: s, request)
         else:
             spec = UpgradeSpec.model_validate(spec)
+
+        prior_runs = {}
+        if previous:
+            spec = inherit_checks(previous, spec)
+            prior_runs = {check.name: check.run for check in previous.checks}
+            # A new probe may use different precision. Reproduce the stored measurements
+            # separately in that case; otherwise share the baseline run below.
+            if any(c.name in prior_runs and c.run != prior_runs[c.name] for c in spec.checks):
+                previous_run = await self.run_once(original, "baseline", base.image)
+                if not previous_run.passed or previous_run.versions != base.report.versions:
+                    return self.result(
+                        "原环境未能复现基线版本，无法确定升级影响", recommendation="unknown"
+                    )
 
         # A missing baseline measurement cannot be repaired by changing the candidate.
         while True:
@@ -608,6 +711,16 @@ class _Task:
             old = await self.run_once(c, "baseline", base.image)
             if not old.passed or not old.operations:
                 return self.result("原环境未通过复验，无法确定升级影响", recommendation="unknown")
+            drift = [
+                check.name
+                for check in spec.checks
+                if prior_runs.get(check.name) == check.run
+                and old.versions.get(check.name) != base.report.versions[check.name]
+            ]
+            if drift:
+                return self.result(
+                    "原环境未能复现基线版本：" + "、".join(drift), recommendation="unknown"
+                )
             steps = (s for s in old.steps if s.phase == "version")
             failures = {
                 check.name: step

@@ -5,10 +5,18 @@ under .devcontainer/repo2box/. Invoke helper scripts through an interpreter.
 
 - Choose exactly one of image or build. A build requires dockerfile and accepts
   context. Both paths are relative to .devcontainer/. Use context ".." for the
-  repository root. Install shared tools in the image outside /workspace.
+  repository root. Prefer a Dockerfile for repeatable tool and dependency
+  installation. Copy only manifests and lockfiles, install outside /workspace
+  (for example in /opt/venv) and make the result visible to the application.
+  Leave /workspace empty for later source injection. Never copy an entire
+  checkout, credentials, user data or database state into a shared image.
 - Optional workspaceFolder must be /workspace or an existing directory below it.
-- Use a postCreateCommand string for dependency setup and a postStartCommand
-  string for per-instance startup. Startup must wait for readiness and return
+- Omit postCreateCommand when nothing remains to initialize. Otherwise keep
+  only instance-specific work there (such as linking local dependencies, or
+  steps needing private inputs or the complete checkout). Never reinstall
+  dependencies already in the image. Include a cheap doctor check confirming
+  the project can access the installed dependencies from workspaceFolder.
+  Use a postStartCommand string for per-instance startup. Startup must wait for readiness and return
   with services still running.
 - Optional customizations.repo2box.doctor and customizations.repo2box.verify are
   arrays of checks. Each has a run command string and may include expect_stdout

@@ -9,6 +9,7 @@ from typing import Protocol
 SUBMISSIONS = {
     "targets": "submit_targets",
     "plan": "submit_plan",
+    "prebuild": "submit_prebuild",
     "repair": "submit_repair_delta",
     "upgrade": "submit_repair_delta",
     "summary": "submit_summary",

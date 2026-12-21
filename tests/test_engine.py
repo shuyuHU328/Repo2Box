@@ -4,16 +4,18 @@ import asyncio
 import json
 import subprocess
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 from opensandbox.exceptions import SandboxException
 
-from repo2box import Engine
+from repo2box import Engine, provision_workspace
 from repo2box.agent.tools import _tools
 from repo2box.artifacts import Baseline, digest
 from repo2box.planning import CONFIG, GENERATED
+from repo2box.sandbox import OpenSandboxRuntime
 from repo2box.sandbox.runtime import CommandResult, ImageRef
 
 
@@ -226,12 +228,111 @@ def test_diff_is_from_validated_commit_and_stale_overlays_are_rejected(repo):
     assert result.status == "needs_input" and result.missing == [CONFIG]
 
 
+def test_moved_workspace_can_be_replanned_without_changing_acceptance(repo):
+    original = {**config(), "workspaceFolder": "/workspace/backend"}
+    commit(repo, {CONFIG: original, "backend/main.go": "package main"})
+    first = build(repo, Runtime())
+    assert first.reusable
+    (repo / "backend").rename(repo / "api")
+    commit(repo, {})
+    manual = build(repo, Runtime(), baseline=first.output_dir)
+    assert manual.status == "needs_input" and manual.missing == ["backend"]
+
+    async def submit(turn):
+        assert turn.phase == "plan" and "backend" in turn.context["prior_error"]
+        await turn.call(
+            "submit_plan", {"config": {**original, "workspaceFolder": "/workspace/api"}}
+        )
+
+    updated = build(repo, Runtime(), Agent(submit), baseline=first.output_dir)
+    assert updated.reusable and read(updated, "reports/reuse.json")["configuration"] == "replanned"
+    assert read(updated, "targets.json") == read(first, "targets.json")
+    assert read(updated, "plan.json")["cwd"] == "/workspace/api"
+
+
 def test_without_goal_or_project_evidence_no_claim_of_reuse(repo):
     commit(repo, {CONFIG: {"image": "tools", "postCreateCommand": "install"}})
     r = build(repo, Runtime())
     assert r.status == "completed" and not r.reusable and not r.verified_operations
     with pytest.raises(ValueError, match="verified baseline"):
         Baseline(r.output_dir)
+
+
+def test_dependency_layer_is_built_once_and_reused_without_setup(repo, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    commit(
+        repo,
+        {CONFIG: config(setup="pip install -r requirements.txt"), "requirements.txt": "lib==1"},
+    )
+    built = []
+
+    class Builder(Runtime):
+        async def prepare(self, spec, root, *, pinned=None):
+            if not pinned:
+                assert "pip install" in (root / spec.dockerfile).read_text()
+                built.append((root / "requirements.txt").read_text())
+            return await super().prepare(spec, root, pinned=pinned)
+
+    async def submit(turn):
+        assert turn.phase == "prebuild" and not turn.can_probe
+        assert turn.context["setup"] == "pip install -r requirements.txt"
+        await turn.call(
+            "submit_prebuild",
+            {
+                "shared": {
+                    "files": ["requirements.txt"],
+                    "run": turn.context["setup"],
+                    "doctor": "import-lib",
+                    "post_create": None,
+                },
+                "reason": "Install pinned libraries once",
+            },
+        )
+
+    runtime = Builder()
+    agent = Agent(submit)
+    engine = Engine(runtime=runtime, agent=agent, prebuild=True)
+    result = asyncio.run(engine.build(repo))
+    assert result.reusable, result.summary
+    base = Baseline(result.output_dir)
+    assert base.plan.setup is None and built == ["lib==1"]
+    assert runtime.pins == [None, base.image]
+    for box in runtime.boxes:
+        assert [s[0] for s in box.calls] == ["start", "health", "import-lib", "read"]
+
+    @asynccontextmanager
+    async def workspace(self, image, root, *, timeout, keep_for):
+        assert image == base.image
+        box = AsyncMock(id="live")
+        box.run.return_value = CommandResult(exit_code=0)
+        yield box
+        assert [s.args[0] for s in box.run.await_args_list] == ["start", "health", "import-lib"]
+
+    monkeypatch.setattr(OpenSandboxRuntime, "open", workspace)
+    assert asyncio.run(provision_workspace(base, lifetime=timedelta(hours=1))) == "live"
+    assert asyncio.run(engine.build(repo, baseline=result.output_dir)).reusable
+    assert built == ["lib==1"]
+    commit(repo, {"requirements.txt": "lib==2"})
+    assert asyncio.run(engine.build(repo, baseline=result.output_dir)).reusable
+    assert built == ["lib==1", "lib==2"]
+    assert agent.turns.count("prebuild") == 1
+
+
+@pytest.mark.parametrize("decision", ["private", "unknown"])
+def test_instance_setup_is_preserved_when_prebuild_is_unsafe(repo, decision):
+    commit(repo, {CONFIG: config(setup="init-instance")})
+
+    async def submit(turn):
+        if decision == "private":
+            await turn.call("submit_prebuild", {"shared": None, "reason": "per-instance state"})
+        else:
+            await turn.call("report_needs_input", {"reason": "unknown", "missing": ["scope"]})
+
+    runtime = Runtime()
+    result = asyncio.run(Engine(runtime=runtime, agent=Agent(submit), prebuild=True).build(repo))
+    assert result.reusable and Baseline(result.output_dir).plan.setup == "init-instance"
+    assert all(box.calls[0][0] == "init-instance" for box in runtime.boxes)
 
 
 def test_unconfigured_repo_and_explicit_agent_gap(repo):
@@ -735,7 +836,9 @@ def test_upgrade_normalizes_version_whitespace_on_both_sides(repo):
     assert version["before"] == version["actual"] == version["expected"] == "22"
 
 
-@pytest.mark.parametrize("code,stdout", [(0, " \n"), (1, "22\n")])
+@pytest.mark.parametrize(
+    "code,stdout", [(0, " \n"), (1, "22\n"), pytest.param(0, "x" * 16385, id="oversized")]
+)
 def test_explicit_probe_without_baseline_version_stops_before_upgrade(repo, code, stdout):
     commit(repo, {CONFIG: config()})
     base = build(repo, Runtime())
@@ -1111,3 +1214,245 @@ def test_user_config_controls_repair_loop_and_exploration(repo, limit):
     result = build(repo, Runtime(), agent)
     assert result.status == "failed" and result.repairs == limit
     assert agent.turns == ["plan"] + ["repair"] * limit
+
+
+def test_private_build_and_upgrade_keep_git_and_model_credentials_separate(repo, monkeypatch):
+    import os
+    import shutil
+    from unittest.mock import AsyncMock
+
+    from repo2box import GitCredentials, ModelConfig
+
+    sha = commit(repo, {CONFIG: config("app:22")})
+    url = "https://git.example/org/application.git"
+    credentials = GitCredentials(repo_url=url, username="developer", token="fixture-read-token")
+    provider = ModelConfig(
+        model="team/code", api_key="fixture-model-key", base_url="https://model.example/v1"
+    )
+    masked = (credentials.token, credentials.basic_auth(), provider.api_key)
+    clone_calls = []
+    original = asyncio.create_subprocess_exec
+
+    async def spawn(binary, *args, cwd, env, **kwargs):
+        assert binary == "git" and "http.followRedirects=false" in args
+        assert not any(secret in str(args) for secret in masked)
+        assert provider.api_key not in str(env)
+        if "clone" in args:
+            assert args[-4:-1] == ("--bare", "--", url)
+            assert kwargs["stderr"] == asyncio.subprocess.DEVNULL
+            assert str(cwd) == env["HOME"]
+            # Ask Git to resolve its own header settings locally, without a remote request.
+            options = ["git", "config", "--get-urlmatch", "http.extraHeader"]
+            actual = await asyncio.to_thread(
+                subprocess.check_output, [*options, url + "/info/refs"], cwd=cwd, env=env
+            )
+            assert actual.strip() == f"Authorization: Basic {credentials.basic_auth()}".encode()
+            other = await asyncio.to_thread(
+                subprocess.run,
+                [*options, url + "-other"],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            assert other.returncode != 0 and not other.stdout
+            shutil.copytree(repo / ".git", args[-1])
+            clone_calls.append(url)
+            return AsyncMock(
+                returncode=0,
+                communicate=AsyncMock(return_value=(b"", b"")),
+                wait=AsyncMock(return_value=0),
+            )
+        assert "GIT_CONFIG_VALUE_0" not in env
+        return await original(binary, *args, cwd=cwd, env=env, **kwargs)
+
+    async def run(box, cmd, env):
+        assert not env
+        if cmd == "install":
+            # Simulate a provider accidentally echoing a value into an adapter stream.
+            return CommandResult(exit_code=0, stderr=" ".join(masked))
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    before = dict(os.environ)
+    engine = Engine(runtime=Runtime(run), model=provider, timeout=30)
+    first = asyncio.run(engine.build(url, git_credentials=credentials))
+    assert first.reusable, first.summary
+    assert read(first, "plan.json")["commit"] == sha
+    assert read(first, "plan.json")["repo"] == url
+    second = asyncio.run(engine.upgrade(first.output_dir, spec=SPEC, git_credentials=credentials))
+    assert second.recommendation == "pass", second.summary
+    assert clone_calls == [url, url]
+    for result in (first, second):
+        files = [p for p in Path(result.output_dir).rglob("*") if p.is_file()]
+        content = "\n".join(p.read_text() for p in files)
+        assert "[redacted]" in content
+        assert not any(secret in content for secret in masked)
+    assert dict(os.environ) == before
+
+
+# These images all satisfy the same application smoke test. Runtime checks are the
+# only evidence that a later upgrade has retained the earlier environment promises.
+_NODE = {"name": "node", "run": "node-major", "expected": "22", "evidence": "API runtime"}
+_PG = {"name": "postgres", "run": "pg-major", "expected": None, "evidence": "connected database"}
+_PY = {"name": "python", "run": "python-minor", "expected": "3.12", "evidence": "worker runtime"}
+_TOOLCHAINS = {
+    "web:original": ("20", "15", "3.11"),
+    "web:node22": ("22", "15", "3.11"),
+    "web:python312": ("22", "15", "3.12"),
+    "web:node-regression": ("20", "15", "3.12"),
+    "web:db-regression": ("22", "14", "3.12"),
+    "web:node24": ("24", "15", "3.11"),
+}
+
+
+async def _versions(box, command, env):
+    node, db, python = _TOOLCHAINS[box.image.name]
+    versions = {
+        "node-major": node,
+        "node-full": node + ".1.0",
+        "pg-major": db,
+        "python-minor": python,
+    }
+    if command in versions:
+        return CommandResult(exit_code=0, stdout=versions[command])
+
+
+@pytest.fixture
+def node22(repo, monkeypatch):
+    monkeypatch.setenv("REPO2BOX_MAX_REPAIRS", "0")
+    commit(repo, {CONFIG: config("web:original")})
+    first = build(repo, Runtime())
+
+    async def upgrade(t):
+        await change(t, config("web:node22"))
+
+    engine = Engine(runtime=Runtime(_versions), agent=Agent(upgrade))
+    result = asyncio.run(engine.upgrade(first.output_dir, spec={"checks": [_NODE, _PG]}))
+    assert result.reusable, result.summary
+    return result
+
+
+@pytest.mark.parametrize(
+    "image,regressed",
+    [
+        ("web:python312", None),
+        ("web:node-regression", "node"),
+        ("web:db-regression", "postgres"),
+    ],
+)
+def test_upgrade_python_preserves_previously_verified_node_and_database(
+    repo, node22, image, regressed
+):
+    async def submit(t):
+        if t.phase == "targets":
+            assert t.context["baseline_versions"] == {"node": "22", "postgres": "15"}
+            await t.call("submit_targets", {"checks": [_PY]})
+        else:
+            assert t.phase == "upgrade"
+            await change(t, config(image))
+
+    runtime = Runtime(_versions)
+    engine = Engine(runtime=runtime, agent=Agent(submit))
+    result = asyncio.run(engine.upgrade(node22.output_dir, "Upgrade the Python worker to 3.12"))
+    comparison = read(result, "reports/compare-v3.json")
+    assert set(comparison["versions"]) == {"node", "postgres", "python"}
+    assert comparison["versions"]["python"]["state"] == "matched"
+    assert not comparison["new_failures"]
+    if regressed:
+        assert result.recommendation == "block" and not result.reusable
+        assert comparison["versions"][regressed]["state"] == "version_mismatch"
+        with pytest.raises(ValueError, match="verified baseline"):
+            Baseline(result.output_dir)
+    else:
+        assert result.recommendation == "pass" and result.reusable
+        assert build(repo, Runtime(_versions), baseline=result.output_dir).reusable
+    assert len(runtime.boxes) == 3  # Baseline, trial and independent rebuild.
+
+
+@pytest.mark.parametrize("probe,target", [("node-major", "24"), ("node-full", "24.1.0")])
+def test_explicit_same_component_upgrade_can_change_target_and_probe(node22, probe, target):
+    async def submit(t):
+        await change(t, config("web:node24"))
+
+    runtime = Runtime(_versions)
+    engine = Engine(runtime=runtime, agent=Agent(submit))
+    spec = {"checks": [{**_NODE, "expected": target, "run": probe}]}
+    result = asyncio.run(engine.upgrade(node22.output_dir, spec=spec))
+    assert result.reusable and result.recommendation == "pass", result.summary
+    assert Baseline(result.output_dir).report.versions == {"node": target, "postgres": "15"}
+    assert any(call[0] == "node-major" for call in runtime.boxes[0].calls)
+
+
+@pytest.mark.parametrize("probe,target", [("node-major", "24"), ("node-full", "24.1.0")])
+def test_drifted_original_cannot_be_approved_as_already_upgraded(node22, probe, target):
+    async def changed(box, cmd, env):
+        if cmd in {"node-major", "node-full"}:
+            return CommandResult(exit_code=0, stdout="24" if cmd == "node-major" else "24.1.0")
+        return await _versions(box, cmd, env)
+
+    runtime = Runtime(changed)
+    spec = {"checks": [{**_NODE, "expected": target, "run": probe}]}
+    engine = Engine(runtime=runtime, use_agent=False)
+    result = asyncio.run(engine.upgrade(node22.output_dir, spec=spec))
+    assert not result.reusable and result.recommendation == "unknown"
+    assert "基线版本" in result.summary and len(runtime.boxes) == 1
+
+
+@pytest.mark.parametrize("invalid", ["missing", "mismatch", "failed"])
+def test_failed_or_inconsistent_version_evidence_cannot_seed_an_upgrade(node22, invalid):
+    # The artifact manifest only establishes byte integrity. A version probe can
+    # fail even if all application targets in the same report passed.
+    report_name = next(name for name in node22.reports if name.endswith("-rebuild.json"))
+    report = read(node22, report_name)
+    if invalid == "missing":
+        del report["versions"]["postgres"]
+    elif invalid == "mismatch":
+        report["versions"]["node"] = "20"
+    else:
+        next(step for step in report["steps"] if step["phase"] == "version")["passed"] = False
+    data = json.dumps(report).encode()
+    root = Path(node22.output_dir)
+    (root / report_name).write_bytes(data)
+    metadata = read(node22, "result.json")
+    metadata["manifest"][report_name] = digest(data)
+    (root / "result.json").write_text(json.dumps(metadata))
+
+    # Publication, workspace handoff and upgrades all load the same validated record.
+    with pytest.raises(ValueError, match="基线版本记录"):
+        Baseline(node22.output_dir)
+
+
+@pytest.mark.parametrize("version", ["22", "20"])
+def test_workspace_validates_previous_versions_without_replaying_targets(
+    node22, monkeypatch, version
+):
+    from unittest.mock import AsyncMock
+
+    base = Baseline(node22.output_dir)
+    sandbox = AsyncMock(id="workspace-1")
+    sandbox.run.side_effect = [
+        CommandResult(exit_code=0, stdout=text) for text in ("", "", "", version, "15")
+    ]
+    lifetime = timedelta(hours=2)
+
+    @asynccontextmanager
+    async def open_workspace(self, image, root, *, timeout, keep_for):
+        assert image == base.image and keep_for == lifetime and 0 < timeout <= 90
+        assert (root / CONFIG).read_text() == base.files[CONFIG]
+        yield sandbox
+
+    monkeypatch.setattr(OpenSandboxRuntime, "open", open_workspace)
+    start = provision_workspace(base, lifetime=lifetime, timeout=90)
+    if version == "22":
+        assert asyncio.run(start) == "workspace-1"
+    else:
+        with pytest.raises(ValueError, match="versions"):
+            asyncio.run(start)
+    assert [call.args[0] for call in sandbox.run.await_args_list] == [
+        "install",
+        "start",
+        "health",
+        "node-major",
+        "pg-major",
+    ]
+    assert base.plan.target_refs == ["target-1"]

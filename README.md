@@ -20,13 +20,15 @@ repo2box build ./orders --rev feature/discounts --baseline ./runs/orders
 repo2box upgrade --baseline ./runs/orders --instruction "将 Node.js 从 20 升到 22"
 ```
 
-`build --baseline` 检查两次提交之间的变化，优先沿用原配置，必要时尝试修复并重新验证。`upgrade` 对比新旧环境，核实实际生效的版本，列出升级后才失败的操作，给出通过、暂缓或证据不足的建议。
+`build --baseline` 检查两次提交之间的变化，优先沿用原配置。工作目录、Dockerfile 或构建上下文迁移时，启用的智能体可以重新规划环境，关闭智能体时会列出缺失的路径。
+
+`upgrade` 对比新旧环境，核实实际生效的版本，列出升级后才失败的操作。连续升级会沿用之前验证过的组件约束。例如先升级 Node.js，再升级 Python，第二次仍会核对 Node.js。用 SDK 指定升级要求时，请沿用原组件的检查名称，明确填写新的 `expected` 才会替换同名目标。
 
 命令行和 [Python SDK](src/repo2box/engine.py) 都支持这两种操作。每次运行都有独立的输出目录，用来保存配置、脚本和验证记录。任务结束后沙箱自动回收，原仓库保持不变。
 
 运行结束后，终端会显示中文摘要，也可以从 `result.json` 的 `summary` 字段读取。自动化脚本可通过 `--json` 获取任务状态 `status`、可复用标记 `reusable` 和升级建议 `recommendation`。
 
-可复用的环境会在输出目录中留下 `experience.json`，记录关键搭建步骤、版本和验证经验。升级时，Repo2Box 会把所选基线的经验自动提供给 OpenCode。旧基线没有摘要也能正常使用，升级结论始终以本次实测为准。
+可复用的环境会在输出目录中留下 `experience.json`，记录关键搭建步骤、版本和验证经验。升级时，Repo2Box 会把所选基线中通过校验的摘要提供给 OpenCode，升级结论以本次实测为准。
 
 ## 安装
 
@@ -65,6 +67,54 @@ repo2box configure-model
 按提示输入 Base URL、模型 ID 和 API Key。密钥以明文保存在 `~/.config/repo2box/model.json`，文件权限为 `600`。
 
 > OpenCode 会读取源码，命令输出也可能发送给模型服务商。请只运行可信且允许发送给模型的项目。
+
+### 在 Python SDK 中使用私有仓库
+
+可以为每个任务单独设置模型和超时，已有的本地配置保持不变。私有仓库使用 HTTPS 克隆地址和只读访问令牌。
+
+```python
+from repo2box import Engine, GitCredentials, ModelConfig
+
+
+async def build_private(url, username, token, base_url, model_id, api_key):
+    git = GitCredentials(repo_url=url, username=username, token=token)
+    model = ModelConfig(base_url=base_url, model=model_id, api_key=api_key)
+    engine = Engine(model=model, timeout=600)
+    return await engine.build(url, goal="运行单元测试", git_credentials=git)
+```
+
+Git 凭据仅用于克隆指定仓库，重定向会被拒绝。复用或升级时需要再次传入 `git_credentials`，基线中不保存令牌。
+
+### 预构建共享依赖
+
+首次构建时可以让 OpenCode 检查已有的 `postCreateCommand`，把可共享的安装步骤移入镜像。
+
+```bash
+repo2box build ./orders --prebuild --out ./runs/orders
+```
+
+Python SDK 使用 `Engine(prebuild=True)`。标准 Dockerfile 本身就支持预构建，无需此选项。这个选项用于额外分析尚未拆分的安装命令，可能增加一次模型交互，仅用于无基线、启用智能体的构建。
+
+例如原来的命令为 `pip install -r requirements.txt && mkdir state`。安装步骤可以移到 Dockerfile，工作区仅执行 `mkdir state`。如果没有剩余初始化操作，生成的配置会省略 `postCreateCommand`。安装依赖需要个人输入或无法确认可共享时，保留实例内执行。
+
+引擎将选定的依赖清单复制到镜像内的 `/opt/repo2box/deps`，在该目录执行安装。镜像构建完成后，试跑和独立重建使用同一镜像 ID。拆分决定可在 `reports/prebuild.json` 中查看，最终生效的配置以 `plan.json` 和输出目录的 `.devcontainer/` 为准。原仓库保持不变。
+
+### 从基线创建工作区
+
+构建沙箱随任务结束回收。需要保留开发环境时，可用 Python SDK 从已验证的基线创建独立工作区。
+
+```python
+from datetime import timedelta
+from repo2box import Baseline, provision_workspace
+
+
+async def create_workspace():
+    return await provision_workspace(
+        Baseline("./runs/orders"), lifetime=timedelta(hours=1), timeout=600
+    )
+```
+
+引擎固定代码提交和镜像，注入源码，执行配置中保留的实例初始化、启动、诊断和版本检查，跳过可能写入业务数据的 `verify`。启动超时或检查失败时回收沙箱。成功后返回 OpenSandbox 实例 ID，有效期从交付时开始，调用方负责续期或提前释放。私有仓库需传入 `git_credentials`。目前工作区不接收额外的项目输入。
 
 ## 试跑 cJSON
 
@@ -126,6 +176,8 @@ timeout_seconds = 1200
 要调整构建策略，把 [plan.md](src/repo2box/config/prompt/plan.md) 复制到 `~/.config/repo2box/prompt/plan.md` 后编辑即可。其他提示词继续使用包内版本。
 
 ## 开发
+
+在已配置 OpenSandbox 的 Linux 主机上，使用本地已有镜像运行 `.venv/bin/python scripts/check_prebuild.py --image python:3.12-slim`。该检查使用固定的智能体响应和真实 Docker、OpenSandbox，核对四次启动的安装标识和实例隔离，结束时清理测试沙箱与测试镜像标签。
 
 ```bash
 uv run pytest -q

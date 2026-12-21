@@ -136,6 +136,12 @@ async def _check_pin(image: ImageRef) -> ImageRef:
     return current
 
 
+async def verify_image(image: ImageRef) -> ImageRef:
+    """Check a local release without pulling, rebuilding or starting a container."""
+    async with asyncio.timeout(10):
+        return await _check_pin(image)
+
+
 def _archive(root: Path, stream: BinaryIO) -> None:
     """Package the fixed snapshot with its approved overlays, retaining executable bits."""
     root = root.resolve(strict=True)
@@ -192,6 +198,10 @@ class _Box:
         self._session: str | None = None
         self._received_inputs = False
         self._lock = asyncio.Lock()
+
+    @property
+    def id(self) -> str:
+        return self.sandbox.id
 
     @staticmethod
     def _check(cwd: str, timeout: float) -> None:
@@ -309,9 +319,14 @@ class OpenSandboxRuntime:
         return await _inspect(name)
 
     @asynccontextmanager
-    async def open(self, image: ImageRef, root: Path, *, timeout: float) -> AsyncIterator[_Box]:
+    async def open(
+        self, image: ImageRef, root: Path, *, timeout: float, keep_for: timedelta | None = None
+    ) -> AsyncIterator[_Box]:
+        """Destroy by default. A workspace is handed off only after a clean context exit."""
         if not math.isfinite(timeout) or timeout <= 0:
             raise TimeoutError("No time left for sandbox")
+        if keep_for is not None and keep_for <= timedelta(0):
+            raise ValueError("Workspace lifetime must be positive")
         sandbox_type, config_type, opts = _sdk()
         duration = timedelta(seconds=timeout)
         # Server 1.3.1 requires a lifetime of at least 60 seconds. Only the
@@ -336,6 +351,10 @@ class OpenSandboxRuntime:
             # Creation and cleanup may run in different MCP tasks. Keep the
             # task-local timer scoped to setup; each command uses the same deadline.
             yield box
+            if keep_for is not None:
+                await instance.renew(keep_for)
+                await instance.close()
+                box = None  # The caller now owns the running sandbox.
         finally:
             if box is not None:
                 await box.destroy()

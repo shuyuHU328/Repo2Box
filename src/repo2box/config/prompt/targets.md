@@ -10,6 +10,9 @@ When given upgrade_instruction, submit an upgrade specification. Use a distinct
 check name for each component. The engine runs the same command on the original
 and upgraded environments, then compares the two observations.
 
+- When baseline_checks are provided, reuse the exact component name for any
+  new target of the same component. Leave unrelated checks out of the request.
+  The engine carries them forward with their previously verified constraints.
 - Measure the runtime used by the application, the connected service, or the
   compiler selected by the build system. Explain that link in evidence.
 - Print only the observed version at the requested precision and exit zero on

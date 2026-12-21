@@ -112,17 +112,13 @@ def test_summary_failure_cannot_invalidate_or_leak_a_verified_build(project, fai
     assert build(project, Runtime(), baseline=result.output_dir).reusable
 
 
-@pytest.mark.parametrize("state", ["legacy", "missing", "changed", "invalid"])
+@pytest.mark.parametrize("state", ["missing", "changed", "invalid"])
 def test_optional_experience_cannot_break_or_redirect_an_upgrade(project, state):
     commit(project, {CONFIG: config()})
     base = build(project, Runtime())
     assert base.summary and read(base, "experience.json")["experience"]
     path = Path(base.output_dir) / "experience.json"
-    if state == "legacy":
-        record = read(base, "result.json")
-        del record["experience_digest"]
-        (path.parent / "result.json").write_text(json.dumps(record))
-    if state in {"legacy", "missing"}:
+    if state == "missing":
         path.unlink()
     elif state == "changed":
         path.write_text(json.dumps({**read(base, "experience.json"), "experience": "untrusted"}))

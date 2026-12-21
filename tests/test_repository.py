@@ -175,3 +175,53 @@ def test_clean_up_interrupted_task(repo: Path):
         assert not snap.root.exists()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://git.example/team/repo",
+        "https://other.example/team/repo",
+        "https://git.example/team/repo-suffix",
+        "https://git.example/team/repo?x=1",
+        "/tmp/repo",
+    ],
+)
+def test_private_clone_is_scoped_to_one_repo(target, monkeypatch):
+    from repo2box import GitCredentials
+
+    credentials = GitCredentials(
+        repo_url="https://git.example/team/repo", username="reader", token="fixture-value"
+    )
+    assert credentials.token not in repr(credentials)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("mismatched clone must not start a subprocess")
+
+    async def check():
+        with pytest.raises(SnapshotError, match="do not match"):
+            async with checkout(target, "main", git_credentials=credentials):
+                pytest.fail("mismatched checkout")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected)
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "url, user, token",
+    [
+        ("http://git.example/org/x", "reader", "fixture"),
+        ("https://reader:fixture@git.example/org/x", "reader", "fixture"),
+        ("https://git.example/org/x?key=fixture", "reader", "fixture"),
+        ("https://git.example/org/../x", "reader", "fixture"),
+        ("https://git.example/org/x", "reader:other", "fixture"),
+        ("https://git.example/org/x", "reader", "fixture\n"),
+        ("https://git.example/org/x", "reader", ""),
+    ],
+)
+def test_reject_invalid_git_auth(url, user, token):
+    from repo2box import GitCredentials
+
+    with pytest.raises(ValueError) as err:
+        GitCredentials(repo_url=url, username=user, token=token)
+    assert "fixture" not in str(err.value)

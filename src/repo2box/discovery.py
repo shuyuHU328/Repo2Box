@@ -199,7 +199,7 @@ def discover(root: Path) -> dict:
 
     def allowed(path: Path) -> bool:
         if path not in readable:
-            readable[path] = _readable_text(root / path)
+            readable[path] = readable_text(root / path)
         return readable[path]
 
     for path in _files(root):
@@ -239,7 +239,7 @@ def discover(root: Path) -> dict:
     }
 
 
-def _readable_text(path: Path) -> bool:
+def readable_text(path: Path) -> bool:
     """Apply the same binary and credential filters to the index and analysis copy."""
     decoder = codecs.getincrementaldecoder("utf-8")()
     with path.open("rb") as handle:
@@ -264,7 +264,7 @@ def analysis_copy(root: Path, destination: Path) -> None:
     if any(destination.iterdir()):
         raise ValueError("Analysis directory must be empty")
     for path in _files(root):
-        if not _readable_text(path):
+        if not readable_text(path):
             continue
         target = destination / path.relative_to(root)
         target.parent.mkdir(exist_ok=True, parents=True)

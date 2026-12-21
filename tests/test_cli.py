@@ -16,7 +16,8 @@ def engine(monkeypatch):
     )
 
     class FakeEngine:
-        def __init__(self, *, timeout, use_agent, on_progress):
+        def __init__(self, *, timeout, use_agent, on_progress, prebuild):
+            state.prebuild = prebuild
             state.timeout = timeout
             state.use_agent = use_agent
             self.progress = on_progress
@@ -41,6 +42,7 @@ def test_build_defaults(engine, capsys):
     assert engine.timeout is None  # Delegate to the runtime configuration.
     assert Engine(use_agent=False).timeout == 600
     assert engine.use_agent
+    assert not engine.prebuild
     assert engine.call == (
         "build",
         {
@@ -55,6 +57,15 @@ def test_build_defaults(engine, capsys):
     output = capsys.readouterr()
     assert "配置成功" in output.out and "任务目录  run" in output.out
     assert "开始" in output.err
+
+
+def test_prebuild_is_explicit_and_cannot_change_a_baseline(engine):
+    assert cli.main(["build", ".", "--prebuild"]) == 0
+    assert engine.prebuild
+    for option in (["--no-agent"], ["--baseline", "./run"]):
+        with pytest.raises(SystemExit) as error:
+            cli.main(["build", ".", "--prebuild", *option])
+        assert error.value.code == 2
 
 
 def test_selective_environment_and_json(engine, capsys, monkeypatch, tmp_path):

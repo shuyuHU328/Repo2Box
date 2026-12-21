@@ -3,6 +3,28 @@
 from .models import Report, UpgradeSpec, Verdict
 
 
+def validate_saved_versions(spec: UpgradeSpec | None, report: Report) -> None:
+    """A past version observation is useful only if the original check actually passed."""
+    probes = [s for s in report.steps if s.phase == "version"]
+    checks = spec.checks if spec else []
+    if (
+        len(probes) != len(checks)
+        or any(not step.passed for step in probes)
+        or set(report.versions) != {check.name for check in checks}
+        or (spec and compare(spec, report, report)[0] != "pass")
+    ):
+        raise ValueError("基线版本记录缺失或未通过原升级要求，无法复用")
+
+
+def inherit_checks(previous: UpgradeSpec, requested: UpgradeSpec) -> UpgradeSpec:
+    """Only an explicit target for the same component replaces a confirmed constraint."""
+    checks = {c.name: c for c in previous.checks}
+    for check in requested.checks:
+        if check.name not in checks or check.expected is not None:
+            checks[check.name] = check
+    return requested.model_copy(update={"checks": list(checks.values())})
+
+
 def validate_probe_revision(
     original: UpgradeSpec, revised: UpgradeSpec, failed: set[str]
 ) -> UpgradeSpec:

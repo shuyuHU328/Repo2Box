@@ -1,12 +1,13 @@
 """Build a temporary, commit-pinned source tree without invoking checkout filters."""
 
 import asyncio
+import base64
 import os
 import re
 import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -26,6 +27,37 @@ class MissingSource(SnapshotError):
         super().__init__("Missing submodule or Git LFS content: " + ", ".join(paths))
 
 
+@dataclass(frozen=True, kw_only=True)
+class GitCredentials:
+    """HTTPS Basic credentials bound to exactly one repository URL."""
+
+    repo_url: str
+    username: str = field(repr=False)
+    token: str = field(repr=False)
+
+    def __post_init__(self):
+        url = self.repo_url.rstrip("/")
+        if (
+            not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?(?:/[a-zA-Z0-9._-]+)+", url)
+            or any(part in {".", ".."} for part in url.split("/"))
+            or urlsplit(url).port == 0
+        ):
+            raise ValueError("Git credentials require a credential-free HTTPS repository URL")
+        for value in (self.username, self.token):
+            if (
+                not isinstance(value, str)
+                or not value
+                or any(c.isspace() or not c.isprintable() for c in value)
+            ):
+                raise ValueError("Invalid Git username or access token")
+        if ":" in self.username:
+            raise ValueError("Invalid Git username")
+        object.__setattr__(self, "repo_url", url)
+
+    def basic_auth(self) -> str:
+        return base64.b64encode(f"{self.username}:{self.token}".encode()).decode("ascii")
+
+
 @dataclass(frozen=True)
 class Snapshot:
     root: Path
@@ -35,7 +67,19 @@ class Snapshot:
 
 
 @asynccontextmanager
-async def _process(cwd: Path, *args: str) -> AsyncIterator[asyncio.subprocess.Process]:
+async def _process(
+    cwd: Path, *args: str, git_credentials: GitCredentials | None = None
+) -> AsyncIterator[asyncio.subprocess.Process]:
+    auth = {}
+    if git_credentials is not None:
+        if args[:4] != ("clone", "--bare", "--", git_credentials.repo_url):
+            raise SnapshotError("Git credentials do not match this clone request")
+        # Per-process Git config, never clone -c, which writes config into the bare repository.
+        auth = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": f"http.{git_credentials.repo_url}.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {git_credentials.basic_auth()}",
+        }
     # No inherited Git overrides, credential helpers, prompts or checkout hooks.
     proc = await asyncio.create_subprocess_exec(
         "git",
@@ -51,6 +95,9 @@ async def _process(cwd: Path, *args: str) -> AsyncIterator[asyncio.subprocess.Pr
         *args,
         cwd=cwd,
         env={
+            **auth,
+            # A private empty directory during clone prevents ambient ~/.netrc credentials.
+            **({"HOME": str(cwd)} if args[0] == "clone" else {}),
             "PATH": os.environ.get("PATH", os.defpath),
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -67,6 +114,8 @@ async def _process(cwd: Path, *args: str) -> AsyncIterator[asyncio.subprocess.Pr
     try:
         yield proc
         if await proc.wait():
+            if git_credentials is not None:
+                raise SnapshotError("Git clone failed. Check repository URL and read access.")
             raise SnapshotError(
                 f"Git {args[0]} failed. Check repository and revision availability."
             )
@@ -79,8 +128,8 @@ async def _process(cwd: Path, *args: str) -> AsyncIterator[asyncio.subprocess.Pr
             await proc.communicate()
 
 
-async def _read(cwd: Path, *args: str) -> bytes:
-    async with _process(cwd, *args) as proc:
+async def _read(cwd: Path, *args: str, git_credentials: GitCredentials | None = None) -> bytes:
+    async with _process(cwd, *args, git_credentials=git_credentials) as proc:
         output, _ = await proc.communicate()
         return output
 
@@ -178,12 +227,18 @@ async def _export(source: Path, commit: str, root: Path) -> None:
 
 @asynccontextmanager
 async def checkout(
-    repo: str | Path, rev: str, *, baseline_commit: str | None = None
+    repo: str | Path,
+    rev: str,
+    *,
+    baseline_commit: str | None = None,
+    git_credentials: GitCredentials | None = None,
 ) -> AsyncIterator[Snapshot]:
     """Yield a disposable source copy. Local uncommitted edits are never included."""
     with TemporaryDirectory(prefix="repo2box-") as temp:
         parent = Path(temp).resolve()
         location = str(repo)
+        if git_credentials is not None and location.rstrip("/") != git_credentials.repo_url:
+            raise SnapshotError("Git credentials do not match this repository")
         if "://" in location:
             url = urlsplit(location)
             if (
@@ -197,7 +252,15 @@ async def checkout(
                 raise SnapshotError("Use a local Git directory or a credential-free HTTPS URL")
             location = location.rstrip("/")
             source = parent / "git"
-            await _read(parent, "clone", "--bare", "--", location, str(source))
+            await _read(
+                parent,
+                "clone",
+                "--bare",
+                "--",
+                location,
+                str(source),
+                git_credentials=git_credentials,
+            )
         else:
             source = Path(repo).expanduser().resolve()
             if not (source / ".git").exists() and not (
